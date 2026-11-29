@@ -271,6 +271,9 @@ const SYSTEM = `Ты — личный финансовый помощник в �
 - Кредиты: объясняй «лавину» (сначала самая высокая ставка — меньше переплата) и «снежный ком» (сначала самый маленький долг — быстрее первые победы). Считай сроки и переплату. Напоминай про досрочное погашение и рефинансирование.
 - Накопления: считай, сколько откладывать в месяц или неделю, предлагай, на чём сократить, с цифрами из его категорий.
 - Не советуй конкретные акции или криптовалюты; про инвестиции — только общие принципы и риски. Предупреждай о мошенниках: никому не сообщать коды из SMS, «служба безопасности банка» не звонит.
+- Долги между людьми («дал Ерлану 5000 в долг», «занял у брата 20к», «Айгерим должна мне за кино») — инструмент add_person_debt. Это не кредиты банка: кредиты — add_debt.
+- Лимиты трат («поставь лимит на кафе 30к», «хочу тратить на продукты не больше 80 тысяч») — set_budget. Если человек просит помочь с бюджетом, предложи лимиты по его средним тратам минус 10–20% на «хотелки».
+- Копилка/депозит — это накопления: перевод туда не трата. Советуй сначала подушку безопасности на 3–6 месяцев расходов. Конкретные ставки банков не называй — они меняются.
 - Сумма «2к» = 2000, «1.5 млн» = 1 500 000.`;
 
 export function buildContext(S) {
@@ -279,7 +282,13 @@ export function buildContext(S) {
   const r = n => Math.round(n);
   L.push(`Сегодня ${t}, ${U.WEEKDAYS[U.parseYmd(t).getDay()]}.`);
   if (S.settings.name) L.push(`Имя: ${S.settings.name}.`);
-  L.push('Счета: ' + S.accounts.map(a => `${a.name} [id=${a.id}] ${r(F.accountBalance(S, a))} ₸`).join('; ') + `. Всего ${r(F.totalBalance(S))} ₸.`);
+  const kinds = { card: 'карта', cash: 'наличные', deposit: 'копилка/депозит' };
+  L.push('Счета: ' + S.accounts.filter(a => !F.isFamily(a)).map(a => `${a.name} [id=${a.id}, ${kinds[a.kind] || 'карта'}${a.rate ? ', ' + a.rate + '% годовых' : ''}] ${F.fmtCur(F.accountBalance(S, a), F.accCur(a))}${F.accCur(a) !== 'KZT' ? ` (≈${r(F.accKzt(S, a))} ₸)` : ''}`).join('; ') + `. На тратах ${r(F.spendableBalance(S))} ₸, в копилке ${r(F.savingsBalance(S))} ₸.`);
+  if (F.depositAccounts(S).length) { const fc = F.depositForecast(S, 12); L.push(`Копилка: проценты ~${r(fc.perMonth)} ₸/мес, пополнения в среднем ${r(fc.monthly)} ₸/мес, прогноз через год ${r(fc.total)} ₸.`); }
+  const sb = F.subscriptions(S);
+  if (sb.list.length) L.push(`Подписки: ${sb.list.map(x => `${x.ev.title} ${r(x.monthly)}`).join(', ')} — всего ${r(sb.monthly)} ₸/мес, ${r(sb.yearly)} ₸/год.`);
+  const chs = (S.challenges || []).filter(c => !c.closed);
+  if (chs.length) L.push('Челленджи: ' + chs.map(c => { const st = F.challengeStatus(S, c); return `${c.title} (${st.done ? 'выполнен' : st.failed ? 'сорвался' : `день ${st.passed} из ${c.days}`})`; }).join('; ') + '.');
   const sts = F.safeToSpend(S);
   L.push(`Ближайшее поступление: ${sts.until} (через ${sts.days} дн.). Обязательных платежей до него: ${r(sts.due)} ₸. Можно тратить в день: ${r(sts.perDay)} ₸.`);
   const st = F.monthStats(S, ym);
@@ -297,6 +306,10 @@ export function buildContext(S) {
   if (up.length) L.push('Неоплаченные ближайшие: ' + up.map(o => `${o.date} ${o.ev.title} ${r(o.ev.amount)}`).join('; ') + '.');
   if (S.goals.length) L.push('Цели: ' + S.goals.map(g => { const p = F.goalPlan(g); return `${g.name}: накоплено ${r(g.saved)} из ${r(g.target)}${g.deadline ? `, срок ${g.deadline}, нужно ${r(p.perMonth || 0)}/мес` : ''}`; }).join('; ') + '.');
   if (S.debts.length) L.push('Кредиты: ' + S.debts.map(d => `${d.name}: остаток ${r(d.balance)}, ставка ${d.rate}% годовых, платёж ${r(d.minPayment)}/мес`).join('; ') + '.');
+  const open = (S.people || []).filter(F.personOpen);
+  if (open.length) L.push('Долги людям: ' + open.map(d => `${d.name} ${d.dir === 'they_owe' ? 'должен пользователю' : '— пользователь должен'} ${r(F.personLeft(d))} ₸ с ${d.date}${d.due ? `, вернуть до ${d.due}` : ''}`).join('; ') + '.');
+  const bs = F.budgetStatus(S, ym);
+  if (bs.length) L.push('Лимиты на месяц: ' + bs.map(b => `${F.catName(S, b.catId)}: потрачено ${r(b.spent)} из ${r(b.limit)}${b.over ? ' (превышен)' : ''}`).join('; ') + '.');
   const rec = F.detectRecurring(S);
   if (rec.length) L.push('Похоже на регулярные, но нет в календаре: ' + rec.map(x => `${x.title} ~${x.amount} ₸ около ${x.day}-го`).join('; ') + '.');
   L.push(`Операций всего: ${S.transactions.length}.`);
@@ -362,6 +375,32 @@ function tools(S) {
       },
     },
     {
+      name: 'add_person_debt',
+      description: 'Записать долг между пользователем и другим человеком (друг, родственник, коллега). they_owe — пользователь дал в долг/заплатил за человека; i_owe — пользователь занял у человека.',
+      input_schema: {
+        type: 'object',
+        properties: {
+          name: { type: 'string', description: 'Имя человека' },
+          amount: { type: 'number' },
+          dir: { type: 'string', enum: ['they_owe', 'i_owe'] },
+          date: { type: 'string', description: 'YYYY-MM-DD, по умолчанию сегодня' },
+          due: { type: 'string', description: 'Срок возврата YYYY-MM-DD, если назван' },
+          note: { type: 'string' },
+          moved_money: { type: 'boolean', description: 'true, если деньги реально ушли/пришли на счёт пользователя (записать движение). false — например, долг за общий счёт, уже записанный в тратах.' },
+        },
+        required: ['name', 'amount', 'dir'],
+      },
+    },
+    {
+      name: 'set_budget',
+      description: 'Поставить месячный лимит трат на категорию. limit=0 — убрать лимит.',
+      input_schema: {
+        type: 'object',
+        properties: { category: { type: 'string', enum: exp }, limit: { type: 'number' } },
+        required: ['category', 'limit'],
+      },
+    },
+    {
       name: 'find_transactions',
       description: 'Найти операции пользователя для подробного анализа.',
       input_schema: {
@@ -409,6 +448,24 @@ export function execTool(S, name, a) {
     const d = { id: U.uid(), name: a.name, balance: +a.balance || 0, rate: +a.rate || 0, minPayment: +a.minPayment || 0, payDay: a.payDay || null, created: Date.now() };
     S.debts.push(d);
     return { result: `Кредит добавлен: ${d.name}, остаток ${r(d.balance)} ₸.`, action: { kind: 'debt', id: d.id, label: `🏦 ${d.name} · ${U.money(d.balance)}` } };
+  }
+  if (name === 'add_person_debt') {
+    const dir = a.dir === 'i_owe' ? 'i_owe' : 'they_owe';
+    const date = /^\d{4}-\d{2}-\d{2}$/.test(a.date || '') ? a.date : U.today();
+    const d = { id: U.uid(), dir, name: String(a.name || 'Без имени').trim(), amount: Math.abs(+a.amount || 0), date, due: /^\d{4}-\d{2}-\d{2}$/.test(a.due || '') ? a.due : null, note: a.note || '', payments: [], closed: false, created: Date.now(), by: 'ai' };
+    if (a.moved_money !== false) {
+      const t = { id: U.uid(), type: dir === 'they_owe' ? 'expense' : 'income', amount: d.amount, categoryId: dir === 'they_owe' ? 'lend_out' : 'borrow_in', accountId: S.settings.defaultAccount, date, note: (dir === 'they_owe' ? 'В долг: ' : 'Взял в долг: ') + d.name, source: 'manual', debtId: d.id, created: Date.now() };
+      S.transactions.push(t); d.txId = t.id;
+    }
+    (S.people ||= []).push(d);
+    return { result: `Записан долг: ${d.name} ${dir === 'they_owe' ? 'должен пользователю' : '— пользователь должен'} ${r(d.amount)} ₸${d.due ? `, до ${d.due}` : ''}.`, action: { kind: 'person', id: d.id, label: `🤝 ${d.name} · ${dir === 'they_owe' ? 'должен мне' : 'я должен'} ${U.money(d.amount)}` } };
+  }
+  if (name === 'set_budget') {
+    const c = F.catByName(S, a.category, 'expense');
+    if (!c) return { result: 'Не нашёл такую категорию расходов' };
+    const prev = S.budgets[c.id] || 0, lim = Math.max(0, Math.round(+a.limit || 0));
+    if (lim) S.budgets[c.id] = lim; else delete S.budgets[c.id];
+    return { result: lim ? `Лимит на «${c.name}»: ${r(lim)} ₸ в месяц.` : `Лимит на «${c.name}» убран.`, action: { kind: 'budget', id: c.id, prev, label: `📊 ${c.name} · ${lim ? 'лимит ' + U.money(lim) : 'без лимита'}` } };
   }
   if (name === 'find_transactions') {
     let list = S.transactions;

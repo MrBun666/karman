@@ -11,7 +11,7 @@ const APP = self.APP_NAME || 'Карман';
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = U.esc, money = U.money;
-const ui = { repKind: 'week', repDate: U.today(), txMonth: U.curYm(), calMonth: U.curYm(), calDay: U.today(), statsMonth: U.curYm(), txFilter: 'all', txSearch: '', chatBusy: false, debtExtra: null, priceQ: '', priceTab: 'receipts' };
+const ui = { repKind: 'week', repDate: U.today(), txMonth: U.curYm(), calMonth: U.curYm(), calDay: U.today(), statsMonth: U.curYm(), txFilter: 'all', txSearch: '', chatBusy: false, debtExtra: null, priceQ: '', priceTab: 'receipts', peopleTab: 'they_owe' };
 let swReg = null, updating = false, hiddenAt = 0, locked = false;
 
 // ============ Общие элементы ============
@@ -115,7 +115,7 @@ function catChips(type, selected, name = 'cat') {
   return `<div class="catgrid">${S.categories.filter(c => c.type === type && (!c.hidden || c.id === selected)).map(c => `<label class="catchip"><input type="radio" name="${name}" value="${c.id}" ${c.id === selected ? 'checked' : ''}><span><i>${c.icon}</i>${esc(c.name)}</span></label>`).join('')}</div>`;
 }
 function accChips(name, selected, except) {
-  return `<div class="chips">${S.accounts.filter(a => a.id !== except && (!a.hidden || a.id === selected)).map(a => `<label class="pill"><input type="radio" name="${name}" value="${a.id}" ${a.id === selected ? 'checked' : ''}><span>${a.icon} ${esc(a.name)}</span></label>`).join('')}</div>`;
+  return `<div class="chips">${S.accounts.filter(a => a.id !== except && !F.isFamily(a) && (!a.hidden || a.id === selected)).map(a => `<label class="pill"><input type="radio" name="${name}" value="${a.id}" ${a.id === selected ? 'checked' : ''}><span>${a.icon} ${esc(a.name)}</span></label>`).join('')}</div>`;
 }
 function catSelect(type, selected, attrs = '') {
   return `<select ${attrs}>${S.categories.filter(c => c.type === type).map(c => `<option value="${c.id}" ${c.id === selected ? 'selected' : ''}>${c.icon} ${esc(c.name)}</option>`).join('')}</select>`;
@@ -131,7 +131,7 @@ function txRow(t) {
   return `<div class="tx" data-a="tx-edit" data-id="${t.id}">
     <div class="ic">${isT ? '🔄' : (c?.icon || '•')}</div>
     <div class="grow min0"><div class="t1">${esc(txTitle(t))}</div><div class="sub">${esc(sub)}${t.items?.length ? ` · 🧾 ${t.items.length}` : ''}</div></div>
-    <div class="amt ${t.type === 'income' ? 'pos' : isT ? 'muted' : ''}">${t.type === 'income' ? '+' : isT ? '' : '−'}${money(t.amount)}</div></div>`;
+    <div class="amt ${t.type === 'income' ? 'pos' : isT ? 'muted' : ''}">${t.type === 'income' ? '+' : isT ? '' : '−'}${F.fmtCur(t.amount, F.accCur(a))}${isT && t.toAmount != null && F.accCur(F.acc(S, t.toAccountId)) !== F.accCur(a) ? `<div class="small muted">→ ${F.fmtCur(t.toAmount, F.accCur(F.acc(S, t.toAccountId)))}</div>` : ''}</div></div>`;
 }
 function occRow(o, withDate = true) {
   const ev = o.ev, c = F.cat(S, ev.categoryId);
@@ -161,6 +161,12 @@ const ROUTES = {
   learn: { title: 'Финграмотность', tab: 'more', back: 'more', render: vLearn },
   import: { title: 'Импорт', tab: 'more', back: 'more', render: vImport },
   settings: { title: 'Настройки', tab: 'more', back: 'more', render: vSettings },
+  people: { title: 'Долги', tab: 'more', back: 'more', render: vPeople },
+  inbox: { title: 'Уведомления', tab: 'home', back: 'home', render: vInbox },
+  savings: { title: 'Копилка', tab: 'more', back: 'more', render: vSavings },
+  subs: { title: 'Подписки', tab: 'more', back: 'more', render: vSubs },
+  challenges: { title: 'Челленджи', tab: 'more', back: 'more', render: vChallenges },
+  family: { title: 'Семья', tab: 'more', back: 'more', render: vFamily },
 };
 const route = () => (location.hash.slice(1).split('?')[0]) || 'home';
 
@@ -170,7 +176,7 @@ function render(scrollTop = false) {
   const v = $('#view');
   v.className = 'view view-' + route();
   v.innerHTML = res.html;
-  const right = res.right || '';
+  const right = (route() !== 'inbox' ? bellHtml() : '') + (res.right || '');
   $('#topbar').innerHTML = `${r.back ? `<a class="back" href="#${r.back}" aria-label="Назад">‹</a>` : ''}<h1>${esc(res.title || r.title)}</h1><div class="tb-right">${right}</div>`;
   $$('#tabbar a').forEach(a => a.classList.toggle('active', a.dataset.tab === r.tab));
   res.mount?.(v);
@@ -181,7 +187,8 @@ function commit(msg, action) { save(); scheduleSync(); refresh(); if (msg) toast
 
 // ----- Главная -----
 function vHome() {
-  const bal = F.totalBalance(S), sts = F.safeToSpend(S), st = F.monthStats(S, U.curYm());
+  const bal = F.spendableBalance(S), sts = F.safeToSpend(S), st = F.monthStats(S, U.curYm());
+  const deps = F.depositAccounts(S), depFc = deps.length ? F.depositForecast(S, 1) : null;
   const over = F.overdue(S), up = F.upcoming(S, 7);
   const sugg = F.detectRecurring(S).slice(0, 2);
   const tips = F.tips(S).slice(0, 2);
@@ -197,16 +204,20 @@ function vHome() {
   <section class="hero">
     <div class="muted small">${hi}${S.settings.name ? ', ' + esc(S.settings.name) : ''} · ${U.fmtDateRel(U.today())}</div>
     <div class="big ${bal < 0 ? 'neg' : ''}">${money(bal)}</div>
-    <div class="acc-list">${S.accounts.filter(a => !a.hidden).map(a => `<button class="acc-chip" data-a="acc-edit" data-id="${a.id}"><span>${a.icon}</span><span class="grow">${esc(a.name)}</span><b>${money(F.accountBalance(S, a))}</b></button>`).join('')}</div>
+    <div class="acc-list">${S.accounts.filter(a => !a.hidden && !F.isFamily(a) && !F.isDeposit(a)).map(a => `<button class="acc-chip" data-a="acc-edit" data-id="${a.id}"><span>${a.icon}</span><span class="grow">${esc(a.name)}</span><b>${F.fmtCur(F.accountBalance(S, a), F.accCur(a))}</b></button>`).join('')}
+    ${deps.length ? `<button class="acc-chip piggy" data-a="go" data-to="savings"><span>🐷</span><span class="grow">Копилка${depFc.perMonth >= 1 ? ` <span class="small muted">+${money(depFc.perMonth)}/мес</span>` : ''}</span><b>${money(depFc.now)}</b></button>` : ''}</div>
   </section>
 
   <section class="card sts">
     <div class="row"><div class="grow"><div class="muted small">Можно тратить в день</div><div class="big2 ${sts.perDay < 0 ? 'neg' : 'pos'}">${money(sts.perDay)}</div></div>
     <div class="right small muted">до ${U.fmtDate(sts.until)}<br>${sts.days} ${U.plural(sts.days, 'день', 'дня', 'дней')}</div></div>
-    <div class="small muted mt6">${money(sts.bal)} на счетах − ${money(sts.due)} платежей${sts.goals ? ` − ${money(sts.goals)} на цели` : ''}</div>
+    <div class="small muted mt6">${money(sts.bal)} на счетах − ${money(sts.due)} платежей${sts.goals ? ` − ${money(sts.goals)} на цели` : ''}${sts.saved ? ' · копилку не считаю' : ''}</div>
     <div class="row mt6 small"><span>Сегодня потрачено <b>${money(today.spending)}</b></span><a href="#reports" data-a="rep-open" data-k="day">Отчёт за день ›</a></div>
   </section>
   ${periodCard()}
+  ${homeChallengeCard()}
+  ${homePeopleCard()}
+  ${homeBudgetCard()}
 
   <section class="quick">
     <button data-a="add" data-type="expense"><i>➖</i>Расход</button>
@@ -245,8 +256,8 @@ function tipHtml(t, i) {
 
 // ----- Операции -----
 function txFiltered() {
-  let list = S.transactions.filter(t => t.date.startsWith(ui.txMonth));
   const f = ui.txFilter;
+  let list = S.transactions.filter(t => t.date.startsWith(ui.txMonth) && (!F.isFamily(F.acc(S, t.accountId)) || f === 'acc:' + t.accountId));
   if (['expense', 'income', 'transfer'].includes(f)) list = list.filter(t => t.type === f);
   else if (f.startsWith('acc:')) { const id = f.slice(4); list = list.filter(t => t.accountId === id || t.toAccountId === id); }
   if (ui.txSearch) {
@@ -260,8 +271,8 @@ function txListHtml() {
   if (!list.length) return `<div class="empty">${ui.txSearch ? 'Ничего не найдено' : 'Операций за этот месяц нет.<br>Добавь расход кнопкой «+» или загрузи выписку Kaspi.'}</div>`;
   const byDay = {};
   for (const t of list) (byDay[t.date] ||= []).push(t);
-  const inc = U.sum(list.filter(t => t.type === 'income' && !F.cat(S, t.categoryId)?.excluded), t => t.amount);
-  const exp = U.sum(list.filter(t => t.type === 'expense'), t => t.amount);
+  const inc = U.sum(list.filter(t => t.type === 'income' && !F.cat(S, t.categoryId)?.excluded), t => F.txKzt(S, t));
+  const exp = U.sum(list.filter(t => t.type === 'expense'), t => F.txKzt(S, t));
   return `<div class="tx-sum small muted">${list.length} ${U.plural(list.length, 'операция', 'операции', 'операций')} · <span class="pos">+${money(inc)}</span> · −${money(exp)}</div>` +
     Object.entries(byDay).map(([d, arr]) => {
       const dayExp = U.sum(arr.filter(t => t.type === 'expense'), t => t.amount);
@@ -269,7 +280,7 @@ function txListHtml() {
     }).join('');
 }
 function vTx() {
-  const filters = [['all', 'Все'], ['expense', 'Расходы'], ['income', 'Доходы'], ['transfer', 'Переводы'], ...S.accounts.filter(a => !a.hidden).map(a => ['acc:' + a.id, a.icon + ' ' + a.name])];
+  const filters = [['all', 'Все'], ['expense', 'Расходы'], ['income', 'Доходы'], ['transfer', 'Переводы'], ...S.accounts.filter(a => !a.hidden && !F.isFamily(a)).map(a => ['acc:' + a.id, a.icon + ' ' + a.name])];
   const html = `
     ${monthSwitch('txMonth')}
     <form class="quickin" id="quickf" autocomplete="off">
@@ -403,7 +414,8 @@ async function sendChat(text) {
 // ----- Ещё -----
 function vMore() {
   const items = [
-    ['goals', '🎯', 'Цели', 'Накопления и план'], ['debts', '🏦', 'Кредиты', 'Как закрыть быстрее'],
+    ['savings', '🐷', 'Копилка', 'Депозиты и проценты'], ['goals', '🎯', 'Цели', 'Накопления и план'], ['people', '🤝', 'Долги', 'Кто кому должен'],
+    ['subs', '🔁', 'Подписки', 'Сколько уходит в год'], ['challenges', '🏆', 'Челленджи', 'Экономить играючи'], ['family', '👪', 'Семья', 'Общий бюджет'], ['debts', '🏦', 'Кредиты', 'Как закрыть быстрее'], ['inbox', '🔔', 'Уведомления', 'Всё важное'],
     ['reports', '📈', 'Отчёты', 'День, неделя, месяц'], ['stats', '📊', 'Аналитика', 'Куда уходят деньги'], ['prices', '🧾', 'Чеки и цены', 'Где что дешевле'],
     ['import', '📥', 'Импорт', 'Kaspi, чеки, текст'], ['learn', '📚', 'Финграмотность', 'Короткие уроки'],
     ['settings', '⚙️', 'Настройки', 'Счета, ИИ, PIN'],
@@ -563,6 +575,7 @@ function vStats() {
   const g = st.groups;
   const gTot = g.need + g.want + g.save || 1;
   // 6 месяцев
+  const nw = F.netWorth(S);
   const months = []; for (let i = 5; i >= 0; i--) months.push(F.monthStats(S, U.addMonthsYm(ym, -i)));
   const mx = Math.max(1, ...months.map(m => Math.max(m.income, m.spending)));
   const W = 320, H = 150, pb = 22, bw = 16, step = W / 6;
@@ -576,6 +589,16 @@ function vStats() {
   const recurring = F.detectRecurring(S);
   const html = `
     ${monthSwitch('statsMonth')}
+    ${budgetCardHtml(ym)}
+    <div class="card"><div class="card-h"><h2>Чистый капитал</h2><span class="small muted">на сегодня</span></div>
+      <div class="big2 ${nw.total < 0 ? 'neg' : ''}">${money(nw.total)}</div>
+      <div class="small muted mt6">Всё, что у тебя есть, минус все долги.</div>
+      <div class="row li small"><span>💳 Карты и наличные</span><b>${money(nw.spend)}</b></div>
+      ${nw.deposits ? `<div class="row li small" data-a="go" data-to="savings"><span>🐷 Копилка и депозиты</span><b>${money(nw.deposits)}</b></div>` : ''}
+      ${nw.owedToMe ? `<div class="row li small"><span>🤝 Тебе должны</span><b class="pos">+${money(nw.owedToMe)}</b></div>` : ''}
+      ${nw.iOwe ? `<div class="row li small"><span>🫴 Ты должен людям</span><b class="neg">−${money(nw.iOwe)}</b></div>` : ''}
+      ${nw.loans ? `<div class="row li small"><span>🏦 Кредиты</span><b class="neg">−${money(nw.loans)}</b></div>` : ''}
+    </div>
     <div class="card"><div class="trio"><div><span class="muted small">Доход</span><b class="pos">${money(st.income)}</b></div><div><span class="muted small">Расход</span><b>${money(st.spending)}</b></div><div><span class="muted small">Отложено</span><b>${money(st.savings)}</b></div></div>
     ${st.income ? `<div class="small muted mt6">Остаток месяца: <b class="${st.income - st.spending - st.savings < 0 ? 'neg' : 'pos'}">${money(st.income - st.spending - st.savings)}</b> · норма сбережений ${Math.round(st.savings / st.income * 100)}%</div>` : ''}</div>
 
@@ -852,7 +875,8 @@ function vSettings() {
     </form>
 
     <div class="card"><div class="card-h"><h2>Счета</h2><button class="btn small" data-a="acc-add">+ Счёт</button></div>
-      ${S.accounts.map(a => `<div class="row li" data-a="acc-edit" data-id="${a.id}"><span>${a.icon} ${esc(a.name)}${a.hidden ? ' <span class="muted small">(скрыт)</span>' : ''}</span><b>${money(F.accountBalance(S, a))}</b></div>`).join('')}
+      ${S.accounts.filter(a => !F.isFamily(a)).map(a => `<div class="row li" data-a="acc-edit" data-id="${a.id}"><span>${a.icon} ${esc(a.name)}${F.isDeposit(a) ? ` <span class="muted small">· копилка${a.rate ? ' ' + a.rate + '%' : ''}</span>` : ''}${a.hidden ? ' <span class="muted small">(скрыт)</span>' : ''}</span><b>${F.fmtCur(F.accountBalance(S, a), F.accCur(a))}</b></div>`).join('')}
+      ${ratesLine()}
       <p class="small muted">Нажми на счёт, чтобы указать точный остаток, если он разошёлся с банком.</p></div>
 
     <div class="card"><div class="card-h"><h2>Категории</h2><button class="btn small" data-a="cat-add">+ Категория</button></div>
@@ -862,10 +886,13 @@ function vSettings() {
 
     <div class="card"><h2>Безопасность и вид</h2>
       <div class="row li"><span>🔒 PIN-код при входе</span>${st.pinHash ? '<button class="btn small" data-a="pin-remove">Убрать</button>' : '<button class="btn small" data-a="pin-set">Включить</button>'}</div>
+      ${st.pinHash ? bioCardHtml() : ''}
       <div class="row li"><span>🎨 Тема</span><span class="chips">${[['auto', 'Авто'], ['dark', 'Тёмная'], ['light', 'Светлая']].map(([v, l]) => `<button class="pill ${st.theme === v ? 'on' : ''}" data-a="theme" data-v="${v}">${l}</button>`).join('')}</span></div></div>
 
+    ${driveCardHtml()}
     <div class="card"><h2>Данные</h2>
       <div class="row gap"><button class="btn grow" data-a="backup-export">💾 Сохранить копию</button><button class="btn grow" data-a="backup-import">📂 Восстановить</button></div>
+      <button class="btn block" data-a="csv-export">📊 Выгрузить операции в Excel (CSV)</button>
       <p class="small muted">Операций: ${S.transactions.length} · платежей в календаре: ${S.events.length}${st.lastBackup ? ` · копия от ${U.fmtDate(st.lastBackup)}` : ''}</p>
       <button class="btn ghost danger block" data-a="wipe">Удалить все данные</button></div>
 
@@ -909,11 +936,623 @@ function readModel(f) {
   return AI.FREE_IDS[0];
 }
 
+// ============ Копилка и депозиты ============
+const spendAcc = () => (S.accounts.find(a => a.id === 'kaspi' && !a.hidden) || S.accounts.find(a => !a.hidden && !F.isDeposit(a) && !F.isFamily(a)))?.id;
+function vSavings() {
+  const deps = F.depositAccounts(S);
+  const fc = F.depositForecast(S, 12);
+  const st = F.monthStats(S, U.curYm());
+  const ru = F.roundUpPending(S);
+  const goalsSaved = U.sum(S.goals, g => g.saved || 0);
+  const net = st.depIn - st.depOut;
+  const html = `
+    <div class="card piggy-hero"><div class="muted small">В копилке</div><div class="big">${money(fc.now)}</div>
+      ${fc.perMonth >= 1 ? `<div class="pos">+${money(fc.perMonth)} в месяц процентами</div>` : deps.length ? '<div class="small muted">Укажи ставку у депозита — посчитаю проценты</div>' : ''}
+      <div class="small muted mt6">В этом месяце ${net >= 0 ? 'отложено' : 'забрано'} <b>${money(Math.abs(net))}</b>${st.incByCat.interest ? ` · проценты пришли ${money(st.incByCat.interest)}` : ''}</div></div>
+    ${deps.length ? `<div class="card list">${deps.map(a => { const b = F.accKzt(S, a); return `<div class="dep"><div class="tx" data-a="acc-edit" data-id="${a.id}"><div class="ic">${a.icon}</div><div class="grow min0"><div class="t1">${esc(a.name)}</div><div class="sub">${a.rate ? `${a.rate}% годовых · +${money(b * a.rate / 1200)}/мес` : 'ставка не указана — нажми, чтобы указать'}${F.accCur(a) !== 'KZT' ? ' · ' + F.fmtCur(F.accountBalance(S, a), F.accCur(a)) : ''}</div></div><div class="amt">${money(b)}</div></div>
+      <div class="row gap"><button class="btn small grow" data-a="dep-move" data-id="${a.id}" data-dir="in">＋ Пополнить</button><button class="btn ghost small grow" data-a="dep-move" data-id="${a.id}" data-dir="out">Снять</button></div></div>`; }).join('')}</div>
+      <button class="btn ghost block" data-a="dep-add">+ Ещё копилка или депозит</button>`
+    : `<div class="card"><h2>Добавь свой депозит</h2><p class="small">Kaspi Депозит, депозит в другом банке, конверт с наличными — всё, что откладываешь. Тогда:</p>
+      <ul class="small"><li>пополнения считаются <b>накоплениями</b>, а не тратами;</li><li>«Можно тратить в день» не учитывает эти деньги;</li><li>я посчитаю проценты и покажу, сколько будет через год;</li><li>уведомления Kaspi о пополнении депозита запишутся сами.</li></ul>
+      <button class="btn primary block" data-a="dep-add">🐷 Добавить депозит</button></div>`}
+    ${deps.length ? `<div class="card form"><h2>Через 12 месяцев</h2>
+      <label class="field"><span class="lbl">Пополнять каждый месяц, ₸</span><input id="dfm" inputmode="decimal" value="${Math.round(fc.monthly) || ''}" placeholder="0"></label>
+      <div id="dfout">${forecastHtml(fc)}</div></div>` : ''}
+    <div class="card"><h2>🪙 Копилка на сдачу</h2>
+      <p class="small muted">Каждая трата мысленно округляется вверх, разница копится. Например, купил на 1 730 ₸ — при округлении до 100 в копилку идёт 70 ₸. Раз в неделю переведи накопленное на депозит.</p>
+      <div class="chips">${[[0, 'Выкл'], [100, 'до 100'], [500, 'до 500'], [1000, 'до 1 000']].map(([v, l]) => `<button class="pill ${(+S.settings.roundUp || 0) === v ? 'on' : ''}" data-a="roundup-set" data-v="${v}">${l}</button>`).join('')}</div>
+      ${ru.step ? `<div class="row mt12"><div class="grow"><div class="big2">${money(ru.total)}</div><div class="small muted">накопилось с ${ru.count} ${U.plural(ru.count, 'траты', 'трат', 'трат')}</div></div>${ru.total >= 1 ? '<button class="btn primary small" data-a="roundup-done">Перевёл в копилку</button>' : ''}</div>
+        ${ru.total >= 1 ? '<p class="small muted">Переведи эту сумму в Kaspi на депозит, потом нажми кнопку — запишу перевод.</p>' : ''}` : ''}
+    </div>
+    ${goalsSaved ? `<div class="card" data-a="go" data-to="goals"><div class="row"><span>🎯 Отложено на цели</span><b>${money(goalsSaved)}</b></div><div class="small muted">Цели — это план, а деньги лежат на счетах и в копилке.</div></div>` : ''}
+    <div class="card"><h2>Почему депозит, а не карта</h2><ul class="small">
+      <li>Проценты начисляются на проценты (капитализация): чем дольше лежат деньги, тем быстрее растут.</li>
+      <li>Деньги на депозите не «под рукой» — меньше соблазна потратить.</li>
+      <li>Сначала подушка безопасности на 3–6 месяцев расходов, потом цели.</li>
+      <li>Ставку, условия снятия и гарантию фонда депозитов уточняй в своём банке — они меняются.</li></ul></div>`;
+  return {
+    html, mount() {
+      const inp = $('#dfm');
+      if (inp) inp.oninput = () => { $('#dfout').innerHTML = forecastHtml(F.depositForecast(S, 12, U.parseAmount(inp.value) || 0)); };
+    },
+  };
+}
+function forecastHtml(fc) {
+  return `<div class="big2 pos">${money(fc.total)}</div>
+    <div class="row li small"><span>Сейчас</span><b>${money(fc.now)}</b></div>
+    <div class="row li small"><span>Пополнишь за год</span><b>+${money(fc.added)}</b></div>
+    <div class="row li small"><span>Проценты за год</span><b class="pos">+${money(fc.interest)}</b></div>`;
+}
+
+// ============ Подписки ============
+function vSubs() {
+  const sb = F.subscriptions(S);
+  const h = F.hoursOfWork(S, sb.yearly);
+  const html = `
+    <div class="card"><div class="muted small">Подписки в месяц</div><div class="big">${money(sb.monthly)}</div>
+      <div class="small">За год: <b>${money(sb.yearly)}</b>${h ? ` — это ≈ ${Math.round(h)} ч твоей работы` : ''}</div></div>
+    ${sb.list.length ? `<div class="card list">${sb.list.map(x => `<div class="tx" data-a="sub-open" data-id="${x.ev.id}"><div class="ic">🔁</div><div class="grow min0"><div class="t1">${esc(x.ev.title)}</div><div class="sub">${x.next ? `спишется ${U.fmtDateRel(x.next)}` : F.recurrenceText(x.ev)} · ${money(x.yearly)} в год</div></div><div class="amt">${money(x.monthly)}</div></div>`).join('')}</div>`
+      : '<div class="empty">Подписок пока нет.<br>Добавь их, чтобы видеть, сколько уходит в год, и получать напоминание за день до списания.</div>'}
+    ${sb.found.length ? `<div class="card"><h2>Похоже на подписки</h2>${sb.found.map(x => `<div class="suggest"><div class="grow"><b>${esc(x.title)}</b><div class="small muted">~${money(x.amount)} около ${x.day}-го числа</div></div><button class="btn-mini" data-a="sub-found" data-key="${esc(x.key)}">Добавить</button></div>`).join('')}</div>` : ''}
+    <button class="btn primary block" data-a="sub-add">+ Подписка</button>
+    <div class="card mt12"><h2>Как платить меньше</h2><ul class="small">
+      <li>Раз в месяц пройдись по списку: чем не пользовался 30 дней — отключай.</li>
+      <li>Семейные тарифы обычно дешевле, чем несколько личных.</li>
+      <li>Годовая оплата часто выгоднее помесячной — если точно будешь пользоваться весь год.</li>
+      <li>Пробный период? Сразу добавь подписку сюда с датой окончания — напомню накануне.</li></ul></div>`;
+  return { html };
+}
+
+// ============ Челленджи ============
+function homeChallengeCard() {
+  const ch = (S.challenges || []).find(c => !c.closed);
+  if (!ch) return '';
+  const st = F.challengeStatus(S, ch);
+  return `<section class="card ch-mini" data-a="go" data-to="challenges"><div class="row"><span>${ch.icon} <b>${esc(ch.title)}</b></span><span class="small ${st.failed ? 'neg' : st.done ? 'pos' : 'muted'}">${st.failed ? 'сорвался' : st.done ? '🏆 готово' : `осталось ${st.left} дн.`}</span></div>${bar(st.progress, st.failed ? 'over' : 'accent')}</section>`;
+}
+function vChallenges() {
+  const active = (S.challenges || []).filter(c => !c.closed);
+  const won = (S.challenges || []).filter(c => c.closed && c.won).length;
+  const html = `
+    ${active.map(ch => {
+      const st = F.challengeStatus(S, ch);
+      return `<div class="card ch ${st.failed ? 'failed' : st.done ? 'won' : ''}"><div class="row"><div class="gi">${ch.icon}</div><div class="grow"><b>${esc(ch.title)}</b><div class="small muted">${U.fmtDate(ch.start)} – ${U.fmtDate(st.end)}</div></div></div>
+        ${bar(st.progress, st.failed ? 'over' : 'accent')}
+        <div class="small mt6">${st.done ? '🏆 <b>Выполнено!</b>' : st.failed ? `<span class="neg">${esc(st.note)}</span>` : ch.kind === 'nospend' ? esc(st.note) : `День ${st.passed} из ${ch.days}${st.ok != null ? ` · в лимите ${st.ok}` : ''}`}${st.saved >= 100 ? ` · сэкономлено ≈ ${money(st.saved)}` : ''}</div>
+        <div class="row gap mt6">${st.done ? `<button class="btn primary small grow" data-a="ch-close" data-id="${ch.id}" data-won="1">Забрать награду 🏆</button>` : st.failed ? `<button class="btn small grow" data-a="ch-restart" data-id="${ch.id}">Начать заново</button>` : ''}<button class="btn ghost small" data-a="ch-close" data-id="${ch.id}">${st.done ? 'Скрыть' : 'Сдаться'}</button></div></div>`;
+    }).join('')}
+    ${won ? `<p class="center small">🏆 Выполнено челленджей: <b>${won}</b></p>` : ''}
+    <h2 class="sec">${active.length ? 'Ещё челленджи' : 'Выбери челлендж'}</h2>
+    <div class="card list">${F.CHALLENGES.map((c, i) => `<div class="tx"><div class="ic">${c.icon}</div><div class="grow min0"><div class="t1">${esc(c.title)}</div><div class="sub">${esc(c.text)}</div></div><button class="btn-mini" data-a="ch-start" data-i="${i}" ${active.some(a => a.title === c.title) ? 'disabled' : ''}>Начать</button></div>`).join('')}</div>
+    <p class="small muted">Приложение само следит по твоим тратам: записи из Kaspi и ручные. Срыв не страшен — начни заново.</p>`;
+  return { html };
+}
+
+// ============ Семья ============
+function vFamily() {
+  const members = S.accounts.filter(F.isFamily);
+  const ym = U.curYm();
+  const mine = F.monthStats(S, ym);
+  const all = F.monthStats(S, ym, { family: 'all' });
+  const per = members.map(a => ({ a, st: F.monthStats(S, ym, { family: a.id }) }));
+  const top = Object.entries(all.byCat).sort((x, y) => y[1] - x[1]).slice(0, 6);
+  const mx = top[0]?.[1] || 1;
+  const me = S.settings.familyName || S.settings.name || 'Я';
+  const html = `
+    <div class="card form"><h2>Как это работает</h2><ol class="small">
+      <li>У каждого в семье стоит свой «Карман».</li>
+      <li>Раз в неделю нажми «Отправить мои операции» и отправь файл в семейный чат (WhatsApp, Telegram).</li>
+      <li>Второй человек открывает файл через «Загрузить операции семьи». Повторы не задваиваются, изменения обновляются.</li></ol>
+      <label class="field"><span class="lbl">Как тебя подписать в семье</span><input id="famname" value="${esc(S.settings.familyName || S.settings.name || '')}" placeholder="Например: Ерлан"></label>
+      <div class="row gap"><button class="btn primary grow" data-a="fam-send">📤 Отправить мои операции</button><button class="btn grow" data-a="fam-import">📥 Загрузить операции семьи</button></div>
+      ${S.family?.lastSent ? `<p class="small muted">Последняя отправка: ${U.fmtDateRel(U.ymd(new Date(S.family.lastSent)))}</p>` : ''}</div>
+    ${members.length ? `
+    <div class="card"><div class="card-h"><h2>Семья за ${U.fmtMonth(ym).toLowerCase()}</h2></div>
+      <div class="big2">${money(all.spending)}</div><div class="small muted">общие траты · доход ${money(all.income)}</div>
+      <div class="row li small"><span>👤 ${esc(me)}</span><b>${money(mine.spending)}</b></div>
+      ${per.map(({ a, st }) => `<div class="row li small"><span>${a.icon} ${esc(a.member || a.name)} <span class="muted">· обновлено ${a.lastImport ? U.fmtDateRel(U.ymd(new Date(a.lastImport))) : '—'}</span></span><b>${money(st.spending)}</b></div>`).join('')}
+      <div class="catbars mt12">${top.map(([c, v]) => `<div class="cb"><span>${F.cat(S, c)?.icon || '•'} ${esc(F.catName(S, c))}</span><b>${money(v)}</b>${bar(v / mx)}</div>`).join('')}</div></div>
+    <div class="card"><h2>Участники</h2>${members.map(a => `<div class="row li"><span>${a.icon} ${esc(a.member || a.name)} <span class="small muted">· ${S.transactions.filter(t => t.accountId === a.id).length} операций</span></span><span class="chips"><a class="btn-mini" href="#tx" data-a="fam-show" data-id="${a.id}">Операции</a><button class="btn-mini" data-a="fam-remove" data-id="${a.id}">✕</button></span></div>`).join('')}
+      <p class="small muted">Операции семьи не меняют твой баланс и «Можно тратить» — они видны только здесь.</p></div>` : ''}`;
+  return {
+    html, mount() {
+      const i = $('#famname');
+      if (i) i.onchange = () => { S.settings.familyName = i.value.trim(); save(); };
+    },
+  };
+}
+async function familySend() {
+  const me = (S.settings.familyName || S.settings.name || '').trim();
+  if (!me) { toast('Сначала напиши, как тебя подписать'); $('#famname')?.focus(); return; }
+  const from = U.addDays(U.today(), -120);
+  const txs = S.transactions.filter(t => t.date >= from && t.type !== 'transfer' && !F.isFamily(F.acc(S, t.accountId)) && !F.cat(S, t.categoryId)?.excluded)
+    .map(t => { const c = F.cat(S, t.categoryId); return { id: t.id, type: t.type, amount: Math.round(F.txKzt(S, t) * 100) / 100, shared: t.sharedOut || 0, categoryId: t.categoryId, catName: c?.name, catIcon: c?.icon, catGroup: c?.group, date: t.date, note: txTitle(t) }; });
+  const payload = JSON.stringify({ app: 'kalta-family', v: 1, from: me, device: S.settings.deviceId, sent: Date.now(), range: [from, U.today()], txs });
+  const name = `karman-family-${U.today()}.json`;
+  S.family.lastSent = Date.now(); save();
+  if (N.isNative) { if (!N.shareFile(name, 'application/json', N.textToB64(payload))) toast('Не удалось подготовить файл'); return; }
+  const file = new File([payload], name, { type: 'application/json' });
+  try {
+    if (navigator.canShare?.({ files: [file] })) await navigator.share({ files: [file], title: 'Операции для семьи' });
+    else { const a = document.createElement('a'); a.href = URL.createObjectURL(file); a.download = name; a.click(); }
+  } catch (e) { if (e.name !== 'AbortError') toast(e.message); }
+}
+function familyMerge(j) {
+  if (j.app !== 'kalta-family' || !Array.isArray(j.txs)) throw new Error('Это не файл «Семья» из Кармана');
+  if (j.device === S.settings.deviceId) throw new Error('Это твой собственный файл — его нужно открыть на телефоне другого члена семьи');
+  const id = 'fam_' + j.device;
+  let a = F.acc(S, id);
+  if (!a) { a = { id, kind: 'family', icon: '👪', name: j.from, member: j.from, anchor: { amount: 0, date: '2000-01-01', ts: 0 } }; S.accounts.push(a); }
+  a.member = j.from; a.name = j.from; a.lastImport = Date.now();
+  const seen = new Set();
+  let added = 0, updated = 0;
+  for (const x of j.txs) {
+    const tid = `f_${j.device}_${x.id}`;
+    seen.add(tid);
+    let catId = F.cat(S, x.categoryId) ? x.categoryId : F.catByName(S, x.catName, x.type)?.id;
+    if (!catId && x.catName) { catId = 'fc_' + U.uid(); S.categories.push({ id: catId, name: x.catName, icon: x.catIcon || '📌', type: x.type, group: x.catGroup || 'want' }); }
+    const obj = { id: tid, type: x.type, amount: x.amount, sharedOut: x.shared || undefined, categoryId: catId || (x.type === 'income' ? 'other_inc' : 'other_exp'), accountId: id, date: x.date, note: x.note, source: 'family', created: Date.now() };
+    const old = S.transactions.findIndex(t => t.id === tid);
+    if (old >= 0) { S.transactions[old] = { ...S.transactions[old], ...obj, created: S.transactions[old].created }; updated++; }
+    else { S.transactions.push(obj); added++; }
+  }
+  // удалённые у него операции в этом периоде — убираем и у себя
+  const [from, to] = j.range || [];
+  const before = S.transactions.length;
+  if (from) S.transactions = S.transactions.filter(t => t.accountId !== id || t.date < from || t.date > to || seen.has(t.id));
+  return { name: j.from, added, updated, removed: before - S.transactions.length };
+}
+async function familyImport(file) {
+  file ||= await pickFile('application/json,.json');
+  if (!file) return;
+  try {
+    const r = familyMerge(JSON.parse(await file.text()));
+    logEvent({ icon: '👪', title: `Операции семьи: ${r.name}`, text: `Новых ${r.added}, обновлено ${r.updated}${r.removed ? `, удалено ${r.removed}` : ''}`, route: 'family' });
+    commit(`${r.name}: новых ${r.added}, обновлено ${r.updated}`);
+    if (route() !== 'family') location.hash = '#family';
+  } catch (e) { toast(e.message); }
+}
+
+// ============ Курсы валют ============
+async function updateRates(force = false) {
+  const need = S.accounts.some(a => F.accCur(a) !== 'KZT' && !a.fx);
+  if (!force && (!need || S.rates?.date === U.today())) return;
+  const tries = [
+    async () => { const j = await (await fetch('https://cdn.jsdelivr.net/npm/@fawazahmed0/currency-api@latest/v1/currencies/kzt.json')).json(); return k => j.kzt[k.toLowerCase()]; },
+    async () => { const j = await (await fetch('https://open.er-api.com/v6/latest/KZT')).json(); return k => j.rates[k]; },
+  ];
+  for (const t of tries) {
+    try {
+      const get = await t();
+      const kzt = {};
+      for (const c of Object.keys(F.CURRENCIES)) { const v = +get(c); if (c !== 'KZT' && v > 0) kzt[c] = Math.round(1 / v * 10000) / 10000; }
+      if (!kzt.USD) continue;
+      S.rates = { date: U.today(), kzt };
+      save(); refresh();
+      if (force) toast(`Курсы обновлены: $ ${U.num(kzt.USD)} ₸`);
+      return;
+    } catch { /* следующий источник */ }
+  }
+  if (force) toast('Не удалось загрузить курсы — проверь интернет или укажи курс в счёте вручную');
+}
+function ratesLine() {
+  const curs = [...new Set(S.accounts.filter(a => !F.isFamily(a)).map(F.accCur).filter(c => c !== 'KZT'))];
+  if (!curs.length) return '';
+  return `<div class="row li small"><span>💱 ${curs.map(c => `${F.CURRENCIES[c]} ${F.rate(S, c) ? U.num(F.rate(S, c)) + ' ₸' : '—'}`).join(' · ')}${S.rates?.date ? ` <span class="muted">· ${U.fmtDate(S.rates.date)}</span>` : ''}</span><button class="btn-mini" data-a="rates-update">Обновить</button></div>`;
+}
+
+// ============ Google Диск ============
+function backupPayload() {
+  const data = JSON.parse(JSON.stringify(S));
+  data.settings.apiKey = ''; data.settings.pinHash = null; data.chat = [];
+  return JSON.stringify({ app: 'kalta', version: self.APP_VERSION, exported: new Date().toISOString(), state: data });
+}
+let lastSnap = 0;
+function pushSnapshot(force = false) {
+  if (!N.has('saveSnapshot') || !S) return;
+  if (!force && Date.now() - lastSnap < 120000) return;
+  lastSnap = Date.now();
+  N.saveSnapshot(backupPayload());
+}
+function driveInfo() { return N.driveStatus() || {}; }
+function driveCardHtml() {
+  if (!N.has('driveConnect')) return '';
+  const d = driveInfo();
+  if (!d.connected) return `<div class="card"><h2>☁️ Google Диск</h2><p class="small">Раз в неделю копия всех данных сама сохраняется в твой Google Диск (один файл, перезаписывается). Сменишь телефон — восстановишь всё за минуту.</p>
+    <button class="btn primary block" data-a="drive-connect">Подключить Google Диск</button>
+    <p class="small muted">Приложение видит только свой файл копии — остальные файлы на Диске ему недоступны.</p></div>`;
+  return `<div class="card"><h2>☁️ Google Диск</h2>
+    <div class="row li small"><span>Аккаунт</span><b>${esc(d.email || 'подключён')}</b></div>
+    <div class="row li small"><span>Последняя копия</span><b class="${d.lastOk && Date.now() - d.lastOk < 8 * 864e5 ? 'pos' : 'warn'}">${d.lastOk ? new Date(d.lastOk).toLocaleString('ru-RU', { day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' }) : 'ещё не было'}</b></div>
+    ${d.lastError && (!d.lastOk || d.lastTry > d.lastOk) ? `<p class="small neg">Ошибка: ${esc(d.lastError)}</p>` : ''}
+    <p class="small muted">Автоматически раз в неделю, файл «Карман — резервная копия.json» перезаписывается.</p>
+    <div class="row gap"><button class="btn grow" data-a="drive-now">⬆️ Сохранить сейчас</button><button class="btn grow" data-a="drive-restore">⬇️ Восстановить</button></div>
+    <button class="btn ghost small mt6" data-a="drive-off">Отключить</button></div>`;
+}
+function syncDriveStatus() {
+  const d = driveInfo();
+  if (!d.connected || !d.lastOk) return;
+  const prev = S.settings.drive?.lastOk || 0;
+  if (d.lastOk > prev) {
+    if (prev) logEvent({ icon: '☁️', title: 'Копия сохранена в Google Диск', text: new Date(d.lastOk).toLocaleString('ru-RU', { day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' }), route: 'settings' });
+    S.settings.drive = { email: d.email, lastOk: d.lastOk };
+    S.settings.lastBackup = U.ymd(new Date(d.lastOk));
+    save();
+  }
+}
+// при запуске: если копии больше недели — делаем сразу (фоновая задача Android могла не успеть)
+function driveAuto() {
+  const d = driveInfo();
+  if (!d.connected || (d.lastOk && Date.now() - d.lastOk < 7 * 864e5) || (d.lastTry && Date.now() - d.lastTry < 6 * 3600e3)) return;
+  pushSnapshot(true);
+  N.driveBackupNow(true);
+}
+async function onDrive(o) {
+  if (!S) return;
+  if (o.action === 'restore' && o.ok) {
+    try {
+      const j = JSON.parse(N.driveTakeRestore() || '{}');
+      if (j.app !== 'kalta' || !j.state) throw new Error('Файл на Диске повреждён');
+      if (!(await ask('Восстановить из Google Диска?', `Копия от ${esc(new Date(j.exported).toLocaleString('ru-RU'))}: ${j.state.transactions?.length || 0} операций. Текущие данные на телефоне заменятся.`, 'Восстановить', true))) return;
+      const keep = { apiKey: S.settings.apiKey, pinHash: S.settings.pinHash, biometric: S.settings.biometric };
+      await replaceState(j.state);
+      Object.assign(S.settings, keep, { onboarded: true });
+      commit('Данные восстановлены из Google Диска');
+    } catch (e) { toast(e.message); }
+    return;
+  }
+  if (!o.ok) { if (!o.silent) toast(o.error || 'Google Диск: ошибка'); refresh(); return; }
+  syncDriveStatus();
+  if (o.action === 'connect') { logEvent({ icon: '☁️', title: 'Google Диск подключён', text: o.email || '', route: 'settings' }); commit('Google Диск подключён, первая копия сохранена ✓'); return; }
+  if (!o.silent) toast(o.action === 'backup' ? 'Копия сохранена в Google Диск ✓' : 'Готово');
+  refresh();
+}
+
+// ============ Отпечаток пальца ============
+let bioResolve = null;
+function bioCardHtml() {
+  if (!N.bioAvailable()) return '';
+  return `<div class="row li"><span>👆 Вход по отпечатку пальца</span>${S.settings.biometric ? '<button class="btn small" data-a="bio-off">Выключить</button>' : '<button class="btn small" data-a="bio-on">Включить</button>'}</div>`;
+}
+
+// ============ Колокольчик ============
+function logEvent(e) {
+  S.inbox.unshift({ id: U.uid(), ts: Date.now(), read: false, ...e });
+  if (S.inbox.length > 100) S.inbox.length = 100;
+}
+// Все «живые» уведомления: из расчётов + служебные (копия, доступ к уведомлениям)
+function allAlerts() {
+  const list = F.alerts(S);
+  const t = U.today();
+  if (S.transactions.length > 10 && !(N.isNative && driveInfo().connected) && (!S.settings.lastBackup || U.daysBetween(S.settings.lastBackup, t) > 14)) {
+    list.push({ key: 'bk:' + (S.settings.lastBackup || 'none'), lvl: 'info', icon: '💾', title: 'Пора сделать резервную копию', text: 'Данные хранятся только на телефоне. Сохрани копию в Telegram или на Google Диск.', action: 'backup-export' });
+  }
+  for (const ch of (S.challenges || []).filter(c => !c.closed)) {
+    const st = F.challengeStatus(S, ch);
+    if (st.done) list.push({ key: 'chw:' + ch.id, lvl: 'good', icon: '🏆', title: `Челлендж выполнен: ${ch.title}`, text: st.saved >= 100 ? `Сэкономлено ≈ ${money(st.saved)}. Так держать!` : 'Так держать!', route: 'challenges' });
+    else if (st.failed) list.push({ key: 'chf:' + ch.id, lvl: 'info', icon: ch.icon, title: `Челлендж сорвался: ${ch.title}`, text: `${st.note}. Можно начать заново.`, route: 'challenges' });
+  }
+  const dr = N.isNative ? driveInfo() : {};
+  if (dr.connected && dr.lastError && (!dr.lastOk || dr.lastTry > dr.lastOk) && dr.lastTry > Date.now() - 3 * 864e5) list.push({ key: 'drv:' + dr.lastTry, lvl: 'warn', icon: '☁️', title: 'Копия в Google Диск не сохранилась', text: dr.lastError, route: 'settings' });
+  if (N.isNative && !N.hasAccess()) list.push({ key: 'acc', lvl: 'info', icon: '⚡', title: 'Автоматический учёт выключен', text: 'Разреши доступ к уведомлениям — траты из Kaspi будут записываться сами.', action: 'auto-access' });
+  return list.filter(a => !S.dismissed['al:' + a.key]);
+}
+function unseenCount() {
+  return allAlerts().filter(a => !S.inboxSeen[a.key]).length + S.inbox.filter(e => !e.read).length;
+}
+function bellHtml() {
+  const n = unseenCount();
+  return `<button class="icon-btn bell" data-a="go" data-to="inbox" aria-label="Уведомления${n ? ': ' + n : ''}">🔔${n ? `<b class="badge">${n > 9 ? '9+' : n}</b>` : ''}</button>`;
+}
+function vInbox() {
+  const al = allAlerts();
+  const order = { bad: 0, warn: 1, info: 2, good: 3 };
+  al.sort((a, b) => order[a.lvl] - order[b.lvl]);
+  const groups = {};
+  for (const e of S.inbox) {
+    const d = U.ymd(new Date(e.ts));
+    (groups[d] ||= []).push(e);
+  }
+  const html = `
+    ${al.length ? `<div class="card"><div class="card-h"><h2>Требует внимания</h2></div>${al.map(a => `<div class="note lvl-${a.lvl} ${S.inboxSeen[a.key] ? '' : 'new'}">
+        <div class="ic">${a.icon}</div><div class="grow min0" ${a.action ? `data-a="${a.action}"` : `data-a="go" data-to="${a.route || 'home'}"`}><b>${esc(a.title)}</b><div class="small muted">${esc(a.text)}</div></div>
+        <button class="x" data-a="al-hide" data-key="${esc(a.key)}" aria-label="Скрыть">✕</button></div>`).join('')}</div>`
+      : '<div class="card empty-mini"><div>✨ Всё спокойно: просрочек, долгов и превышений бюджета нет.</div></div>'}
+    <div class="card"><div class="card-h"><h2>События</h2>${S.inbox.length ? '<button class="btn ghost small" data-a="inbox-clear">Очистить</button>' : ''}</div>
+      ${S.inbox.length ? Object.entries(groups).map(([d, list]) => `<div class="day-h"><span>${U.fmtDateRel(d)}</span></div>${list.map(e => `<div class="note ${e.read ? '' : 'new'}" data-a="inbox-go" data-id="${e.id}" data-to="${e.route || 'home'}"><div class="ic">${e.icon || '🔔'}</div><div class="grow min0"><b>${esc(e.title)}</b><div class="small muted">${esc(e.text || '')}</div></div><span class="small muted">${new Date(e.ts).toTimeString().slice(0, 5)}</span></div>`).join('')}`).join('')
+        : '<p class="small muted">Здесь появятся записанные из уведомлений траты, импорт выписок и новые версии приложения.</p>'}
+    </div>`;
+  return {
+    html, mount() {
+      // открыл колокольчик — всё просмотрено (подсветка остаётся до следующего входа)
+      let changed = false;
+      for (const a of al) if (!S.inboxSeen[a.key]) { S.inboxSeen[a.key] = true; changed = true; }
+      for (const e of S.inbox) if (!e.read) { e.read = true; changed = true; }
+      if (changed) save();
+    },
+  };
+}
+
+// ============ Долги людям ============
+const DEBT_CATS = ['lend_out', 'repay_out', 'lend_back', 'borrow_in'];
+function homePeopleCard() {
+  const pt = F.peopleTotals(S);
+  if (!pt.owedToMe && !pt.iOwe) return '';
+  return `<section class="card people-mini" data-a="go" data-to="people"><div class="row"><div class="ic">🤝</div><div class="grow">
+    ${pt.owedToMe ? `<div>Тебе должны <b class="pos">${money(pt.owedToMe)}</b> <span class="small muted">· ${pt.theyCount} ${U.plural(pt.theyCount, 'человек', 'человека', 'человек')}</span></div>` : ''}
+    ${pt.iOwe ? `<div>Ты должен <b class="neg">${money(pt.iOwe)}</b></div>` : ''}
+    ${pt.overdue.length ? `<div class="small neg">Просрочено: ${pt.overdue.length}</div>` : ''}</div><span class="muted">›</span></div></section>`;
+}
+function vPeople() {
+  const pt = F.peopleTotals(S);
+  const dir = ui.peopleTab;
+  const list = F.peopleByName(S, dir);
+  const open = list.filter(p => p.open), closed = list.filter(p => !p.open);
+  const card = p => `<div class="tx" data-a="person-open" data-dir="${dir}" data-key="${esc(p.key)}"><div class="ic avatar">${esc(p.name.slice(0, 1).toUpperCase())}</div>
+    <div class="grow min0"><div class="t1">${esc(p.name)}</div><div class="sub">${p.open ? (p.due ? (p.overdue ? `<span class="neg">просрочено с ${U.fmtDate(p.due)}</span>` : `вернуть до ${U.fmtDate(p.due)}`) : 'без срока') : 'всё вернул(а) ✓'}${p.items.length > 1 ? ` · ${p.items.length} записи` : ''}</div></div>
+    <div class="amt ${dir === 'they_owe' ? 'pos' : 'neg'}">${p.open ? money(p.left) : ''}</div></div>`;
+  const html = `
+    <div class="trio2">
+      <button class="sumtile ${dir === 'they_owe' ? 'on' : ''}" data-a="people-tab" data-k="they_owe"><span class="small muted">Мне должны</span><b class="pos">${money(pt.owedToMe)}</b></button>
+      <button class="sumtile ${dir === 'i_owe' ? 'on' : ''}" data-a="people-tab" data-k="i_owe"><span class="small muted">Я должен</span><b class="neg">${money(pt.iOwe)}</b></button>
+    </div>
+    ${open.length ? `<div class="card list">${open.map(card).join('')}</div>` : `<div class="empty">${dir === 'they_owe' ? 'Никто тебе не должен.<br>Дал кому-то в долг или оплатил за друзей — запиши, чтобы не забыть.' : 'Ты никому не должен 👍'}</div>`}
+    <button class="btn primary block" data-a="person-add" data-dir="${dir}">${dir === 'they_owe' ? '+ Дал в долг' : '+ Взял в долг'}</button>
+    ${closed.length ? `<details class="card"><summary>Закрытые (${closed.length})</summary><div class="list mt6">${closed.map(card).join('')}</div></details>` : ''}
+    <p class="small muted mt12">Подсказка: в любой операции есть кнопки «🤝 Это дал в долг» и «👥 Разделить счёт» — например, если заплатил за всех в кафе.</p>`;
+  return { html };
+}
+
+function openPerson(dir, key) {
+  const p = F.peopleByName(S, dir).find(x => x.key === key);
+  if (!p) return;
+  const items = [...p.items].sort((a, b) => (F.personOpen(b) - F.personOpen(a)) || b.date.localeCompare(a.date));
+  const html = `
+    <div class="center"><div class="gi big avatar">${esc(p.name.slice(0, 1).toUpperCase())}</div>
+      <div class="big2 ${dir === 'they_owe' ? 'pos' : 'neg'}">${money(p.left)}</div><div class="muted small">${dir === 'they_owe' ? 'должен(на) тебе' : 'ты должен'}${p.due ? ` · срок ${U.fmtDate(p.due)}` : ''}</div></div>
+    ${p.open && dir === 'they_owe' ? '<button class="btn primary block mt12" data-m="remind">💬 Напомнить о долге</button>' : ''}
+    <div class="field mt12"><span class="lbl">Записи</span>
+    ${items.map(d => `<div class="pdebt ${F.personOpen(d) ? '' : 'done'}">
+      <div class="row"><b>${money(d.amount)}</b><span class="small muted">${U.fmtDate(d.date)}${d.due ? ` → до ${U.fmtDate(d.due)}` : ''}</span></div>
+      ${d.note ? `<div class="small">${esc(d.note)}</div>` : ''}
+      ${(d.payments || []).length ? `<div class="small muted">Вернули: ${d.payments.map(x => `${money(x.amount)} (${U.fmtDate(x.date)})`).join(', ')}</div>` : ''}
+      <div class="row small mt6"><span>${F.personOpen(d) ? `Осталось <b>${money(F.personLeft(d))}</b>` : '<span class="pos">Закрыт ✓</span>'}</span>
+        <span class="chips">${F.personOpen(d) ? `<button class="btn-mini" data-pay="${d.id}">${dir === 'they_owe' ? 'Вернули' : 'Вернул'}</button>` : ''}<button class="btn-mini" data-edit="${d.id}">✏️</button></span></div>
+    </div>`).join('')}</div>
+    <button class="btn ghost block mt6" data-m="more">+ Ещё долг: ${esc(p.name)}</button>`;
+  sheet(html, {
+    title: p.name, onMount(r, close) {
+      const later = fn => { close(); setTimeout(fn, 60); };
+      $('[data-m=remind]', r)?.addEventListener('click', () => remindPerson(p));
+      $('[data-m=more]', r).onclick = () => later(() => openPersonDebtForm(null, { dir, name: p.name }));
+      $$('[data-pay]', r).forEach(b => b.onclick = () => later(() => openRepay(b.dataset.pay)));
+      $$('[data-edit]', r).forEach(b => b.onclick = () => later(() => openPersonDebtForm(S.people.find(x => x.id === b.dataset.edit))));
+    },
+  });
+}
+
+// «Перевод Айгерим Б.» → «Айгерим Б.»
+function cleanPersonName(s) {
+  return String(s).replace(/^(перевод(ы)?|p2p|исходящий|входящий)\s*(клиенту|по номеру( телефона)?|на карту)?\s*[:\-–]?\s*/i, '').replace(/^(от|в|на|для)\s+/i, '').trim();
+}
+async function remindPerson(p) {
+  const open = [...p.items].filter(F.personOpen).sort((a, b) => a.date.localeCompare(b.date));
+  const why = open.length === 1 ? `, которые ${open[0].splitTxId ? 'я заплатил(а) за тебя' : 'ты брал(а)'} ${U.fmtDate(open[0].date)}` : open.length ? ` (с ${U.fmtDate(open[0].date)})` : '';
+  const text = `Привет, ${p.name}! Напоминаю про долг ${money(p.left)}${why}. Когда сможешь вернуть? 🙂`;
+  if (N.isNative) { N.shareText('Напоминание о долге', text); return; }
+  try {
+    if (navigator.share) await navigator.share({ text });
+    else { await navigator.clipboard.writeText(text); toast('Текст напоминания скопирован — отправь его в WhatsApp или Telegram'); }
+  } catch (e) { if (e.name !== 'AbortError') toast('Не удалось поделиться'); }
+}
+
+function openPersonDebtForm(d = null, preset = {}) {
+  const isNew = !d;
+  const x = d ? { ...d } : { dir: 'they_owe', name: '', amount: '', date: U.today(), due: '', note: '', ...preset };
+  const names = [...new Set((S.people || []).map(p => p.name.trim()))];
+  const linked = isNew && preset.linkTx;
+  const html = `<form class="form" id="pdf" autocomplete="off">
+    <div class="seg">${[['they_owe', 'Дал в долг'], ['i_owe', 'Взял в долг']].map(([v, l]) => `<label><input type="radio" name="dir" value="${v}" ${x.dir === v ? 'checked' : ''}><span>${l}</span></label>`).join('')}</div>
+    <label class="field"><span class="lbl">Кто</span><input name="name" list="pnames" value="${esc(x.name)}" placeholder="Имя" required></label>
+    <datalist id="pnames">${names.map(n => `<option value="${esc(n)}">`).join('')}</datalist>
+    <div class="amount-in"><input name="amount" inputmode="decimal" value="${x.amount || ''}" placeholder="0"><span>₸</span></div>
+    <div class="row2"><label class="field"><span class="lbl">Когда</span><input type="date" name="date" value="${x.date}"></label>
+    <label class="field"><span class="lbl">Вернуть до (необязательно)</span><input type="date" name="due" value="${x.due || ''}"></label></div>
+    <label class="field"><span class="lbl">Заметка</span><input name="note" value="${esc(x.note || '')}" placeholder="за что, как договорились"></label>
+    ${linked ? '<p class="small muted">Операция уже есть в истории — она будет помечена как долг.</p>'
+      : isNew ? `<label class="check"><input type="checkbox" name="move" checked><span>Деньги прошли через мой счёт (записать движение денег)</span></label>
+    <div class="field" id="pacc"><span class="lbl">Счёт</span>${accChips('acc', S.settings.defaultAccount)}</div>` : ''}
+    <p class="small muted">Долги людям не считаются тратами и доходами — они только двигают деньги по счетам.</p>
+    <div class="actions">${!isNew ? '<button type="button" class="btn ghost danger" data-del>Удалить</button>' : ''}<button class="btn primary grow">Сохранить</button></div></form>`;
+  sheet(html, {
+    title: isNew ? 'Новый долг' : 'Долг', onMount(r, close) {
+      const f = $('#pdf', r);
+      if (f.elements.move) f.elements.move.onchange = () => { $('#pacc', r).hidden = !f.elements.move.checked; };
+      if (isNew && !x.name) setTimeout(() => f.elements.name.focus(), 250);
+      $('[data-del]', r)?.addEventListener('click', async () => {
+        if (!(await ask('Удалить долг?', `${esc(d.name)}, ${money(d.amount)}. Связанные записи движения денег тоже удалятся.`, 'Удалить', true))) return;
+        removePersonDebt(d); close(); commit('Удалено');
+      });
+      f.onsubmit = e => {
+        e.preventDefault();
+        const amount = U.parseAmount(fv(f, 'amount'));
+        const name = fv(f, 'name').trim();
+        if (!name) { toast('Введи имя'); return; }
+        if (!(amount > 0)) { toast('Введи сумму'); return; }
+        const dir = fv(f, 'dir');
+        const data = { dir, name, amount, date: fv(f, 'date') || U.today(), due: fv(f, 'due') || null, note: fv(f, 'note').trim() };
+        if (isNew) {
+          const debt = { id: U.uid(), payments: [], closed: false, created: Date.now(), ...data };
+          if (linked) {
+            const t = S.transactions.find(y => y.id === preset.linkTx);
+            if (t) { t.categoryId = dir === 'they_owe' ? 'lend_out' : 'borrow_in'; t.debtId = debt.id; debt.txId = t.id; }
+          } else if (fc(f, 'move')) {
+            const t = { id: U.uid(), type: dir === 'they_owe' ? 'expense' : 'income', amount, categoryId: dir === 'they_owe' ? 'lend_out' : 'borrow_in', accountId: fv(f, 'acc') || S.settings.defaultAccount, date: data.date, note: (dir === 'they_owe' ? 'В долг: ' : 'Взял в долг: ') + name, source: 'manual', debtId: debt.id, created: Date.now() };
+            S.transactions.push(t); debt.txId = t.id;
+          }
+          S.people.push(debt);
+        } else {
+          Object.assign(d, data);
+          d.closed = F.personLeft(d) <= 0.5;
+          const t = d.txId && S.transactions.find(y => y.id === d.txId);
+          if (t && !t.splitOf) { t.amount = amount; t.date = data.date; t.type = dir === 'they_owe' ? 'expense' : 'income'; t.categoryId = dir === 'they_owe' ? 'lend_out' : 'borrow_in'; }
+        }
+        ui.peopleTab = dir;
+        close(); commit(isNew ? 'Долг записан' : 'Сохранено');
+      };
+    },
+  });
+}
+
+function removePersonDebt(d) {
+  if (d.splitTxId) { const t = S.transactions.find(y => y.id === d.splitTxId); if (t) t.sharedOut = Math.max(0, (t.sharedOut || 0) - d.amount) || undefined; }
+  const linked = new Set([d.txId, ...(d.payments || []).map(p => p.txId)].filter(Boolean));
+  for (const id of linked) {
+    const t = S.transactions.find(y => y.id === id);
+    if (!t) continue;
+    if (t.source === 'manual' && t.debtId === d.id) deleteTx(id);
+    else { delete t.debtId; if (DEBT_CATS.includes(t.categoryId)) t.categoryId = F.guessCategory(S, t.merchant || t.note, t.type); }
+  }
+  S.people = S.people.filter(y => y.id !== d.id);
+}
+
+function openRepay(id) {
+  const d = S.people.find(x => x.id === id);
+  if (!d) return;
+  const left = F.personLeft(d);
+  const html = `<form class="form" id="rpf">
+    <p class="small muted">${d.dir === 'they_owe' ? `${esc(d.name)} возвращает` : `Ты возвращаешь ${esc(d.name)}`} · осталось ${money(left)}</p>
+    <div class="amount-in"><input name="amount" inputmode="decimal" value="${Math.round(left * 100) / 100}"><span>₸</span></div>
+    <label class="field"><span class="lbl">Дата</span><input type="date" name="date" value="${U.today()}"></label>
+    <label class="check"><input type="checkbox" name="move" checked><span>Записать движение денег по счёту</span></label>
+    <div class="field" id="racc"><span class="lbl">Счёт</span>${accChips('acc', 'kaspi')}</div>
+    <button class="btn primary block">${d.dir === 'they_owe' ? 'Деньги вернули' : 'Я вернул'}</button></form>`;
+  sheet(html, {
+    title: d.name, onMount(r, close) {
+      const f = $('#rpf', r);
+      f.elements.move.onchange = () => { $('#racc', r).hidden = !f.elements.move.checked; };
+      f.onsubmit = e => {
+        e.preventDefault();
+        const amount = U.parseAmount(fv(f, 'amount'));
+        if (!(amount > 0)) { toast('Введи сумму'); return; }
+        const pay = { id: U.uid(), date: fv(f, 'date') || U.today(), amount };
+        if (fc(f, 'move')) {
+          const t = { id: U.uid(), type: d.dir === 'they_owe' ? 'income' : 'expense', amount, categoryId: d.dir === 'they_owe' ? 'lend_back' : 'repay_out', accountId: fv(f, 'acc') || 'kaspi', date: pay.date, note: (d.dir === 'they_owe' ? 'Вернул(а) долг: ' : 'Вернул долг: ') + d.name, source: 'manual', debtId: d.id, created: Date.now() };
+          S.transactions.push(t); pay.txId = t.id;
+        }
+        (d.payments ||= []).push(pay);
+        d.closed = F.personLeft(d) <= 0.5;
+        close(); commit(d.closed ? '🎉 Долг закрыт полностью' : `Записано, осталось ${money(F.personLeft(d))}`);
+      };
+    },
+  });
+}
+
+// Разделить счёт: друзья должны свою часть, в траты идёт только моя доля
+function openSplit(txId) {
+  const t = S.transactions.find(x => x.id === txId);
+  if (!t) return;
+  const already = t.sharedOut || 0;
+  const html = `<form class="form" id="spf" autocomplete="off">
+    <p class="small">${esc(txTitle(t))} · <b>${money(t.amount)}</b>${already ? ` · уже разделено ${money(already)}` : ''}</p>
+    <label class="field"><span class="lbl">С кем делим (имена через запятую)</span><input name="names" placeholder="Айгерим, Ерлан" list="pnames2"></label>
+    <datalist id="pnames2">${[...new Set((S.people || []).map(p => p.name))].map(n => `<option value="${esc(n)}">`).join('')}</datalist>
+    <label class="check"><input type="checkbox" name="me" checked><span>Я тоже плачу свою часть</span></label>
+    <label class="field"><span class="lbl">Вернуть до (необязательно)</span><input type="date" name="due"></label>
+    <div class="card2 small" id="spprev">Впиши имена — посчитаю, кто сколько должен.</div>
+    <button class="btn primary block">Разделить</button></form>`;
+  sheet(html, {
+    title: '👥 Разделить счёт', onMount(r, close) {
+      const f = $('#spf', r);
+      const calc = () => {
+        const names = fv(f, 'names').split(/[,;\n]+/).map(n => n.trim()).filter(Boolean);
+        const parts = names.length + (fc(f, 'me') ? 1 : 0);
+        const share = parts ? Math.round((t.amount - already) / parts) : 0;
+        return { names, share };
+      };
+      const prev = () => { const { names, share } = calc(); $('#spprev', r).innerHTML = names.length ? `Каждый должен тебе <b>${money(share)}</b>: ${names.map(esc).join(', ')}.${fc(f, 'me') ? ` Твоя доля — ${money(t.amount - already - share * names.length)}.` : ''}` : 'Впиши имена — посчитаю, кто сколько должен.'; };
+      f.oninput = prev; f.onchange = prev;
+      setTimeout(() => f.elements.names.focus(), 250);
+      f.onsubmit = e => {
+        e.preventDefault();
+        const { names, share } = calc();
+        if (!names.length || !(share > 0)) { toast('Впиши хотя бы одно имя'); return; }
+        for (const name of names) S.people.push({ id: U.uid(), dir: 'they_owe', name, amount: share, date: t.date, due: fv(f, 'due') || null, note: `Доля за «${txTitle(t)}»`, payments: [], closed: false, splitTxId: t.id, created: Date.now() });
+        t.sharedOut = (t.sharedOut || 0) + share * names.length;
+        ui.peopleTab = 'they_owe';
+        close(); commit(`Записал: ${names.length} ${U.plural(names.length, 'человек должен', 'человека должны', 'человек должны')} по ${money(share)}`, { label: 'Долги', fn: () => { location.hash = '#people'; } });
+      };
+    },
+  });
+}
+
+// ============ Бюджеты ============
+function budgetBars(list) {
+  return list.map(b => { const c = F.cat(S, b.catId); return `<div class="cb2"><div class="row"><span>${c?.icon || ''} ${esc(c?.name || '')}</span><span><b class="${b.over ? 'neg' : ''}">${money(b.spent)}</b> <span class="small muted">из ${money(b.limit)}</span></span></div>${bar(b.pct, b.over ? 'over' : b.warn ? 'warnbar' : 'accent')}<div class="small muted">${b.over ? `<span class="neg">превышен на ${money(-b.left)}</span>` : `осталось ${money(b.left)}`}${!b.over && b.forecast > b.limit ? ` · <span class="warn">прогноз ${money(b.forecast)}</span>` : ''}</div></div>`; }).join('');
+}
+function budgetCardHtml(ym) {
+  const list = F.budgetStatus(S, ym);
+  if (!list.length) return `<div class="card"><div class="card-h"><h2>Бюджеты на месяц</h2></div><p class="small muted">Поставь лимиты на категории — например, 60 000 ₸ на продукты и 20 000 ₸ на кафе. Приложение предупредит, когда потрачено 80% и 100%.</p><button class="btn primary small" data-a="budgets">Задать лимиты</button></div>`;
+  const tl = U.sum(list, b => b.limit), ts = U.sum(list, b => b.spent);
+  return `<div class="card"><div class="card-h"><h2>Бюджеты на месяц</h2><button class="btn ghost small" data-a="budgets">Настроить</button></div>
+    <div class="small muted">Всего ${money(ts)} из ${money(tl)}</div>${budgetBars(list)}</div>`;
+}
+function homeBudgetCard() {
+  const list = F.budgetStatus(S).slice(0, 3);
+  if (!list.length) return '';
+  return `<section class="card"><div class="card-h"><h2>Бюджеты</h2><a href="#stats">Все ›</a></div>${budgetBars(list)}</section>`;
+}
+function budgetNudge(catId) {
+  const b = F.budgetStatus(S).find(x => x.catId === catId);
+  if (!b || b.pct < 0.8) return;
+  const c = F.cat(S, catId);
+  setTimeout(() => toast(b.over ? `⚠️ ${c.name}: бюджет превышен (${money(b.spent)} из ${money(b.limit)})` : `${c.icon} ${c.name}: потрачено ${Math.round(b.pct * 100)}% бюджета`), 1200);
+}
+function openBudgets() {
+  const avg = F.avgMonthly(S, 3);
+  const cats = S.categories.filter(c => c.type === 'expense' && !c.excluded && !c.hidden && c.group !== 'save');
+  const sug = c => avg?.byCat[c.id] ? Math.ceil(avg.byCat[c.id] / 1000) * 1000 : '';
+  const html = `<form class="form" id="bgf">
+    <p class="small muted">Лимит на месяц для каждой категории. Пусто — без лимита.${avg ? ' Серым — сколько ты тратишь в среднем.' : ''}</p>
+    ${avg ? '<button type="button" class="btn ghost small" id="bgfill">Заполнить по средним тратам</button>' : ''}
+    <div class="bglist">${cats.map(c => `<label class="row bgrow"><span>${c.icon} ${esc(c.name)}</span><input data-cat="${c.id}" inputmode="decimal" value="${S.budgets[c.id] || ''}" placeholder="${sug(c) ? U.num(sug(c)) : '—'}" data-sug="${sug(c)}"></label>`).join('')}</div>
+    <button class="btn primary block">Сохранить</button></form>`;
+  sheet(html, {
+    title: 'Бюджеты на месяц', full: true, onMount(r, close) {
+      $('#bgfill', r)?.addEventListener('click', () => $$('[data-cat]', r).forEach(i => { if (!i.value && i.dataset.sug) i.value = i.dataset.sug; }));
+      $('#bgf', r).onsubmit = e => {
+        e.preventDefault();
+        const b = {};
+        $$('[data-cat]', r).forEach(i => { const v = U.parseAmount(i.value); if (v > 0) b[i.dataset.cat] = v; });
+        S.budgets = b;
+        close(); commit(Object.keys(b).length ? `Лимиты сохранены: ${Object.keys(b).length}` : 'Лимиты убраны');
+      };
+    },
+  });
+}
+
+// ============ Выгрузка в Excel (CSV) ============
+async function exportCsv() {
+  const q = v => { const t = String(v ?? ''); return /[";\n]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t; };
+  const typeName = { expense: 'Расход', income: 'Доход', transfer: 'Перевод' };
+  const rows = [['Дата', 'Тип', 'Сумма', 'Категория', 'Счёт', 'Куда (перевод)', 'Описание', 'Позиции чека']];
+  for (const t of [...S.transactions].sort((a, b) => b.date.localeCompare(a.date))) {
+    rows.push([t.date, typeName[t.type] || t.type, String(t.type === 'expense' ? -t.amount : t.amount).replace('.', ','), t.type === 'transfer' ? '' : F.catName(S, t.categoryId), F.acc(S, t.accountId)?.name || '', t.type === 'transfer' ? (F.acc(S, t.toAccountId)?.name || '') : '', txTitle(t), (t.items || []).map(i => `${i.name} ${i.qty}×${i.price}`).join(' | ')]);
+  }
+  const csv = '﻿' + rows.map(r => r.map(q).join(';')).join('\r\n');
+  const name = `karman-operations-${U.today()}.csv`;
+  if (N.isNative) { if (!N.shareFile(name, 'text/csv', N.textToB64(csv))) toast('Не удалось подготовить файл'); return; }
+  const blob = new Blob([csv], { type: 'text/csv' });
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  toast(`Выгружено операций: ${rows.length - 1}`);
+}
+
 // ============ Формы ============
 function openTxForm(tx = null, preset = {}) {
   const isNew = !tx;
   const t = tx ? { ...tx } : { type: 'expense', amount: '', categoryId: null, accountId: S.settings.defaultAccount, toAccountId: null, date: U.today(), note: '', ...preset };
-  const otherAcc = S.accounts.find(a => a.id !== t.accountId)?.id;
+  const otherAcc = S.accounts.find(a => a.id !== t.accountId && !F.isFamily(a) && !a.hidden)?.id;
   let pickedCat = !!t.categoryId;
   const html = `<form class="form" id="txf" autocomplete="off">
     <div class="seg">${[['expense', 'Расход'], ['income', 'Доход'], ['transfer', 'Перевод']].map(([v, l]) => `<label><input type="radio" name="type" value="${v}" ${t.type === v ? 'checked' : ''}><span>${l}</span></label>`).join('')}</div>
@@ -923,7 +1562,10 @@ function openTxForm(tx = null, preset = {}) {
     <div id="catwrap"></div>
     <div class="field"><span class="lbl" id="acclbl">Счёт</span>${accChips('acc', t.accountId)}</div>
     <div class="field" id="towrap"><span class="lbl">Куда</span>${accChips('to', t.toAccountId || otherAcc)}</div>
+    <label class="field" id="toamtw" hidden><span class="lbl" id="toamtl">Зачислено</span><input name="toAmount" inputmode="decimal" value="${t.toAmount ?? ''}"></label>
     <label class="field"><span class="lbl">Дата</span><input type="date" name="date" value="${t.date}"></label>
+    ${!isNew && ['expense', 'income'].includes(t.type) && !DEBT_CATS.includes(t.categoryId) && !t.debtId ? `<div class="row gap">${t.type === 'expense' ? '<button type="button" class="btn grow small" data-split>👥 Разделить счёт</button>' : ''}<button type="button" class="btn grow small" data-as-debt>🤝 Это ${t.type === 'expense' ? 'дал в долг' : 'взял в долг'}</button></div>` : ''}
+    ${t.sharedOut ? `<p class="small muted">Счёт разделён: друзья вернут ${money(t.sharedOut)}, в траты идёт твоя доля ${money(t.amount - t.sharedOut)}.</p>` : ''}
     ${t.items?.length ? `<button type="button" class="btn block" data-open-receipt>🧾 Открыть чек: ${esc(F.storeName(t))}, ${t.items.length} поз. — изменить или удалить</button>` : ''}
     ${t.receiptLink ? `<a class="small" href="${esc(t.receiptLink)}" target="_blank" rel="noopener">🔗 Чек в ОФД</a>` : ''}
     ${t.source === 'kaspi' && t.merchant ? `<div class="small muted">Из выписки Kaspi: ${esc(t.op || '')} · ${esc(t.merchant)}</div>` : ''}
@@ -948,9 +1590,25 @@ function openTxForm(tx = null, preset = {}) {
         const h = type() === 'expense' && a > 0 ? F.hoursOfWork(S, a) : null;
         $('#hours', root).textContent = h ? `≈ ${h < 1 ? Math.round(h * 60) + ' мин' : h.toFixed(h < 10 ? 1 : 0).replace('.', ',') + ' ч'} твоей работы` : '';
       };
-      drawCats(); hours();
-      $$('input[name=type]', root).forEach(i => i.onchange = () => { pickedCat = false; drawCats(); hours(); });
-      f.elements.amount.oninput = hours;
+      // валюта счёта и перевод между разными валютами
+      let toTouched = t.toAmount != null;
+      const curUi = () => {
+        const a1 = F.acc(S, fv(f, 'acc')), a2 = F.acc(S, fv(f, 'to'));
+        const c1 = F.accCur(a1), c2 = F.accCur(a2);
+        $('.amount-in span', root).textContent = F.CURRENCIES[c1] || c1;
+        const diff = type() === 'transfer' && a2 && c1 !== c2;
+        $('#toamtw', root).hidden = !diff;
+        if (diff) {
+          $('#toamtl', root).textContent = `Зачислено на «${a2.name}», ${F.CURRENCIES[c2] || c2}`;
+          const r1 = F.accRate(S, a1), r2 = F.accRate(S, a2), amt = U.parseAmount(fv(f, 'amount'));
+          if (!toTouched && r1 && r2 && amt > 0) f.elements.toAmount.value = Math.round(amt * r1 / r2 * 100) / 100;
+        }
+      };
+      f.elements.toAmount.oninput = () => { toTouched = true; };
+      $$('input[name=acc], input[name=to]', root).forEach(i => i.addEventListener('change', () => { toTouched = false; curUi(); }));
+      drawCats(); hours(); curUi();
+      $$('input[name=type]', root).forEach(i => i.onchange = () => { pickedCat = false; drawCats(); hours(); curUi(); });
+      f.elements.amount.oninput = () => { hours(); curUi(); };
       f.elements.note.oninput = () => {
         if (pickedCat || type() === 'transfer') return;
         const g = F.guessCategory(S, fv(f, 'note'), type());
@@ -959,6 +1617,8 @@ function openTxForm(tx = null, preset = {}) {
       };
       if (isNew) setTimeout(() => f.elements.amount.focus(), 250);
       $('[data-open-receipt]', root)?.addEventListener('click', () => { close(); setTimeout(() => openReceiptEditor(tx.id), 60); });
+      $('[data-split]', root)?.addEventListener('click', () => { close(); setTimeout(() => openSplit(tx.id), 60); });
+      $('[data-as-debt]', root)?.addEventListener('click', () => { close(); setTimeout(() => openPersonDebtForm(null, { dir: tx.type === 'expense' ? 'they_owe' : 'i_owe', name: cleanPersonName(tx.merchant || tx.note || ''), amount: tx.amount, date: tx.date, linkTx: tx.id }), 60); });
       $('[data-del]', root)?.addEventListener('click', async () => {
         if (!(await ask('Удалить операцию?', esc(txTitle(tx)) + ' · ' + money(tx.amount), 'Удалить', true))) return;
         deleteTx(tx.id); close(); commit('Удалено');
@@ -975,6 +1635,14 @@ function openTxForm(tx = null, preset = {}) {
         const categoryId = ty === 'transfer' ? null : (fv(f, 'cat') || F.guessCategory(S, note, ty));
         const obj = { ...(tx || { id: U.uid(), created: Date.now(), source: 'manual' }), type: ty, amount, accountId, toAccountId: ty === 'transfer' ? to : null, categoryId, date: fv(f, 'date') || U.today(), note };
         if (obj.items) $$('[data-item]', root).forEach(s => { obj.items[+s.dataset.item].categoryId = s.value; });
+        // валютный счёт: запоминаем курс на момент операции, чтобы история не «плыла» вместе с курсом
+        const fa = F.acc(S, accountId), ta = F.acc(S, obj.toAccountId);
+        if (F.accCur(fa) !== 'KZT') obj.fx = tx?.fx && tx.accountId === accountId ? tx.fx : F.accRate(S, fa) || undefined; else delete obj.fx;
+        if (ty === 'transfer' && ta && F.accCur(ta) !== F.accCur(fa)) {
+          const ta2 = U.parseAmount(fv(f, 'toAmount'));
+          const r1 = F.accRate(S, fa), r2 = F.accRate(S, ta);
+          obj.toAmount = ta2 > 0 ? ta2 : (r1 && r2 ? Math.round(amount * r1 / r2 * 100) / 100 : amount);
+        } else delete obj.toAmount;
         if (isNew) S.transactions.push(obj);
         else S.transactions[S.transactions.findIndex(x => x.id === tx.id)] = obj;
         close();
@@ -991,6 +1659,7 @@ function openTxForm(tx = null, preset = {}) {
         }
         ui.txMonth = obj.date.slice(0, 7);
         commit(isNew ? 'Записано' : 'Сохранено');
+        if (obj.type === 'expense') budgetNudge(obj.categoryId);
       };
     },
   });
@@ -1077,7 +1746,7 @@ function openEventForm(ev = null, preset = {}) {
         const recurring = fc(f, 'recurring');
         const months = parseInt(fv(f, 'months'));
         const obj = {
-          ...(ev || { id: U.uid(), paid: {}, skipped: {}, created: Date.now() }),
+          ...(ev || { id: U.uid(), paid: {}, skipped: {}, created: Date.now(), ...(preset.sub ? { sub: true } : {}) }),
           title, amount, type: fv(f, 'type'), date: fv(f, 'date') || U.today(), recurring,
           months: recurring && months > 0 ? months : null, categoryId: fv(f, 'cat'), accountId: fv(f, 'acc') || 'kaspi', note: fv(f, 'note').trim(),
         };
@@ -1294,20 +1963,34 @@ function debtsToCalendar() {
 }
 
 // ----- Счета и категории -----
-function openAccForm(a = null) {
+function openAccForm(a = null, preset = {}) {
   const isNew = !a;
-  const x = a || { name: '', icon: '💳' };
+  const x = a || { name: '', icon: '💳', kind: 'card', currency: 'KZT', ...preset };
   const bal = a ? F.accountBalance(S, a) : 0;
+  const cur = F.accCur(x);
   const html = `<form class="form" id="af" autocomplete="off">
+    <div class="seg">${[['card', '💳 Карта'], ['cash', '💵 Наличные'], ['deposit', '🐷 Копилка']].map(([v, l]) => `<label><input type="radio" name="kind" value="${v}" ${(x.kind || 'card') === v ? 'checked' : ''}><span>${l}</span></label>`).join('')}</div>
     <div class="row2"><label class="field" style="max-width:90px"><span class="lbl">Значок</span><input name="icon" value="${esc(x.icon)}" maxlength="4" class="center"></label>
-    <label class="field"><span class="lbl">Название</span><input name="name" value="${esc(x.name)}" placeholder="Halyk, депозит, сейф…" required></label></div>
-    <label class="field"><span class="lbl">Остаток сейчас, ₸</span><input name="bal" inputmode="decimal" value="${Math.round(bal * 100) / 100}"></label>
+    <label class="field"><span class="lbl">Название</span><input name="name" value="${esc(x.name)}" placeholder="Halyk, Kaspi Депозит, сейф…" required></label></div>
+    <div class="row2"><label class="field"><span class="lbl">Остаток сейчас</span><input name="bal" inputmode="decimal" value="${Math.round(bal * 100) / 100}"></label>
+    <label class="field" style="max-width:120px"><span class="lbl">Валюта</span><select name="currency">${Object.entries(F.CURRENCIES).map(([c, sym]) => `<option value="${c}" ${c === cur ? 'selected' : ''}>${c} ${sym}</option>`).join('')}</select></label></div>
+    <div id="fxwrap" ${cur === 'KZT' ? 'hidden' : ''}><label class="field"><span class="lbl">Курс: сколько ₸ за 1 единицу (пусто — по курсу из интернета)</span><input name="fx" inputmode="decimal" value="${x.fx || ''}" placeholder="${F.rate(S, cur) ? Math.round(F.rate(S, cur) * 100) / 100 : 'загрузится сам'}"></label></div>
+    <div id="depwrap" ${x.kind === 'deposit' ? '' : 'hidden'}>
+      <label class="field"><span class="lbl">Ставка, % годовых (для расчёта процентов)</span><input name="rate" inputmode="decimal" value="${x.rate || ''}" placeholder="например, 14"></label>
+      <p class="small muted">Пополнения копилки считаются накоплениями, а не тратами. В «Можно тратить» копилка не входит. Уведомления Kaspi «Пополнение депозита» запишутся переводом в копилку сами.</p>
+    </div>
     <p class="small muted">Укажи точную сумму из банка — приложение будет считать от неё.</p>
     ${a ? `<label class="check"><input type="checkbox" name="hidden" ${a.hidden ? 'checked' : ''}> Скрыть счёт (не учитывать в балансе)</label>` : ''}
     <div class="actions">${a && !['kaspi', 'cash'].includes(a.id) ? '<button type="button" class="btn ghost danger" data-del>Удалить</button>' : ''}<button class="btn primary grow">Сохранить</button></div></form>`;
   sheet(html, {
-    title: isNew ? 'Новый счёт' : a.name, onMount(r, close) {
+    title: isNew ? (x.kind === 'deposit' ? 'Новая копилка' : 'Новый счёт') : a.name, onMount(r, close) {
       const f = $('#af', r);
+      $$('input[name=kind]', r).forEach(i => i.onchange = () => {
+        const k = fv(f, 'kind');
+        $('#depwrap', r).hidden = k !== 'deposit';
+        if (isNew && ['💳', '💵', '🐷'].includes(f.elements.icon.value)) f.elements.icon.value = { card: '💳', cash: '💵', deposit: '🐷' }[k];
+      });
+      f.elements.currency.onchange = () => { $('#fxwrap', r).hidden = f.elements.currency.value === 'KZT'; if (f.elements.currency.value !== 'KZT') updateRates(); };
       $('[data-del]', r)?.addEventListener('click', async () => {
         if (S.transactions.some(t => t.accountId === a.id || t.toAccountId === a.id)) { toast('По счёту есть операции — его можно только скрыть'); return; }
         if (await ask('Удалить счёт?', esc(a.name), 'Удалить', true)) { S.accounts = S.accounts.filter(y => y.id !== a.id); close(); commit('Удалено'); }
@@ -1320,8 +2003,15 @@ function openAccForm(a = null) {
         let obj = a;
         if (isNew) { obj = { id: U.uid(), name, icon: fv(f, 'icon') || '💳', anchor: { amount: 0, date: '2000-01-01', ts: 0 } }; S.accounts.push(obj); }
         obj.name = name; obj.icon = fv(f, 'icon') || obj.icon; if (a) obj.hidden = fc(f, 'hidden');
+        obj.kind = fv(f, 'kind') || 'card';
+        obj.currency = f.elements.currency.value || 'KZT';
+        const fx = U.parseAmount(fv(f, 'fx'));
+        if (obj.currency !== 'KZT' && fx > 0) obj.fx = fx; else delete obj.fx;
+        const rt = U.parseAmount(fv(f, 'rate'));
+        if (obj.kind === 'deposit' && rt > 0) obj.rate = rt; else delete obj.rate;
         if (isNew || Math.abs(nb - bal) >= 0.01) F.setBalance(S, obj.id, nb);
         close(); commit('Сохранено');
+        if (obj.currency !== 'KZT' && !obj.fx) updateRates();
       };
     },
   });
@@ -1415,6 +2105,7 @@ function openImportPreview(txs, balance) {
         if (sel.length) ui.txMonth = sel[0].date.slice(0, 7);
         close();
         const rec = F.detectRecurring(S).length;
+        logEvent({ icon: '📄', title: 'Импорт выписки', text: `Добавлено операций: ${sel.length}`, route: 'tx' });
         commit(`Добавлено операций: ${sel.length}${rec ? `. Найдены регулярные платежи — смотри на главной` : ''}`);
       };
     },
@@ -1547,16 +2238,20 @@ async function lock() {
     w.className = 'lock';
     let pin = '';
     const draw = () => { $('.pins', w).innerHTML = [0, 1, 2, 3].map(i => `<i class="${i < pin.length ? 'on' : ''}"></i>`).join(''); };
-    w.innerHTML = `<div class="lock-in"><div class="logo">${esc(APP[0])}</div><div>Введи PIN-код</div><div class="pins"></div><div class="pad">${[1, 2, 3, 4, 5, 6, 7, 8, 9, '', 0, '⌫'].map(k => k === '' ? '<span></span>' : `<button data-k="${k}">${k}</button>`).join('')}</div><button class="link small" data-forgot>Забыл PIN</button></div>`;
+    const bio = S.settings.biometric && N.bioAvailable();
+    w.innerHTML = `<div class="lock-in"><div class="logo">${esc(APP[0])}</div><div>Введи PIN-код</div><div class="pins"></div><div class="pad">${[1, 2, 3, 4, 5, 6, 7, 8, 9, bio ? '👆' : '', 0, '⌫'].map(k => k === '' ? '<span></span>' : `<button data-k="${k}">${k}</button>`).join('')}</div><button class="link small" data-forgot>Забыл PIN</button></div>`;
     document.body.append(w); draw();
+    const unlock = () => { w.remove(); locked = false; bioResolve = null; res(); };
+    if (bio) { bioResolve = ok => { if (ok && locked) unlock(); }; setTimeout(() => { if (locked) N.bioAuth(); }, 300); }
     w.addEventListener('click', async e => {
       if (e.target.closest('[data-forgot]')) { toast('PIN можно сбросить, только удалив данные приложения в настройках браузера. Поэтому делай резервные копии.'); return; }
       const b = e.target.closest('[data-k]'); if (!b) return;
       const k = b.dataset.k;
+      if (k === '👆') { bioResolve = ok => { if (ok && locked) unlock(); }; N.bioAuth(); return; }
       if (k === '⌫') pin = pin.slice(0, -1); else if (pin.length < 4) pin += k;
       draw();
       if (pin.length === 4) {
-        if (await U.sha256(pin + 'kalta') === S.settings.pinHash) { w.remove(); locked = false; res(); }
+        if (await U.sha256(pin + 'kalta') === S.settings.pinHash) unlock();
         else { w.querySelector('.pins').classList.add('shake'); setTimeout(() => { pin = ''; draw(); w.querySelector('.pins').classList.remove('shake'); }, 450); }
       }
     });
@@ -1651,6 +2346,70 @@ const A = {
     sendChat(`Сделай разбор этого отчёта: что хорошо, что тревожит, и 3 конкретных шага, что изменить в следующем периоде.\n\n${text}`);
   },
   'period-hide': el => { S.dismissed[el.dataset.key] = true; commit(); },
+  'dep-add': () => openAccForm(null, { kind: 'deposit', icon: '🐷', name: 'Kaspi Депозит' }),
+  'dep-move': el => {
+    const dep = F.acc(S, el.dataset.id), sp = spendAcc();
+    if (el.dataset.dir === 'in') openTxForm(null, { type: 'transfer', accountId: sp, toAccountId: dep.id, note: 'В копилку' });
+    else openTxForm(null, { type: 'transfer', accountId: dep.id, toAccountId: sp, note: 'Из копилки' });
+  },
+  'roundup-set': el => { const v = +el.dataset.v; if (v && !+S.settings.roundUp) S.settings.roundUpSince = Date.now(); S.settings.roundUp = v; commit(v ? `Округляю траты до ${U.num(v)} ₸` : 'Копилка на сдачу выключена'); },
+  'roundup-done': () => {
+    const ru = F.roundUpPending(S), dep = F.depositAcc(S);
+    if (dep && ru.total > 0) S.transactions.push({ id: U.uid(), type: 'transfer', amount: ru.total, accountId: spendAcc(), toAccountId: dep.id, date: U.today(), note: 'Копилка на сдачу', source: 'manual', created: Date.now() });
+    S.settings.roundUpSince = Date.now();
+    commit(dep ? `Записал: ${money(ru.total)} в копилку 🪙` : 'Счётчик обнулён. Добавь депозит — буду записывать перевод в копилку');
+  },
+  'sub-open': el => openEventForm(S.events.find(e => e.id === el.dataset.id)),
+  'sub-add': () => openEventForm(null, { categoryId: 'subs', recurring: true, sub: true }),
+  'sub-found': el => {
+    const x = F.subscriptions(S).found.find(y => y.key === el.dataset.key);
+    if (!x) return;
+    let date = U.dayInYm(U.curYm(), x.day);
+    if (date < U.today()) date = U.dayInYm(U.addMonthsYm(U.curYm(), 1), x.day);
+    openEventForm(null, { title: x.title, amount: x.amount, categoryId: 'subs', accountId: x.accountId, date, recurring: true, sub: true });
+  },
+  'ch-start': el => {
+    const c = F.CHALLENGES[+el.dataset.i];
+    S.challenges.push({ id: U.uid(), kind: c.kind, cat: c.cat || null, limit: c.limit || null, target: c.target || null, days: c.days, icon: c.icon, title: c.title, start: U.today() });
+    commit(`Старт: ${c.title}. Удачи! 💪`);
+  },
+  'ch-restart': el => { const ch = S.challenges.find(c => c.id === el.dataset.id); if (ch) { ch.start = U.today(); delete S.dismissed['al:chf:' + ch.id]; delete S.inboxSeen['chf:' + ch.id]; commit('Начали заново 💪'); } },
+  'ch-close': el => {
+    const ch = S.challenges.find(c => c.id === el.dataset.id);
+    if (!ch) return;
+    ch.closed = Date.now(); ch.won = !!el.dataset.won;
+    if (ch.won) logEvent({ icon: '🏆', title: `Челлендж выполнен: ${ch.title}`, text: '', route: 'challenges' });
+    commit(ch.won ? '🏆 Победа записана!' : 'Челлендж убран');
+  },
+  'fam-send': () => familySend(),
+  'fam-import': () => familyImport(),
+  'fam-show': el => { ui.txFilter = 'acc:' + el.dataset.id; ui.txMonth = U.curYm(); location.hash = '#tx'; },
+  'fam-remove': async el => {
+    const a = F.acc(S, el.dataset.id);
+    if (!a || !(await ask('Убрать из семьи?', `${esc(a.member || a.name)}: все загруженные операции удалятся с этого телефона.`, 'Убрать', true))) return;
+    S.transactions = S.transactions.filter(t => t.accountId !== a.id);
+    S.accounts = S.accounts.filter(x => x.id !== a.id);
+    commit('Удалено');
+  },
+  'rates-update': () => updateRates(true),
+  'drive-connect': () => { pushSnapshot(true); if (!N.driveConnect()) toast('Обнови приложение до последней версии'); },
+  'drive-now': () => { pushSnapshot(true); N.driveBackupNow(false); toast('Сохраняю в Google Диск…'); },
+  'drive-restore': () => { N.driveRestore(); toast('Скачиваю копию…'); },
+  'drive-off': async () => { if (await ask('Отключить Google Диск?', 'Автокопии прекратятся. Файл на Диске останется.', 'Отключить')) { N.driveDisconnect(); S.settings.drive = null; commit('Google Диск отключён'); } },
+  'bio-on': () => { if (!S.settings.pinHash) { toast('Сначала включи PIN-код — он нужен, если отпечаток не сработает'); openPinSet(); return; } bioResolve = ok => { if (ok) { S.settings.biometric = true; commit('Вход по отпечатку включён 👆'); } }; N.bioAuth(); },
+  'bio-off': () => { S.settings.biometric = false; commit('Вход по отпечатку выключен'); },
+  'person-add': el => openPersonDebtForm(null, { dir: el.dataset.dir || ui.peopleTab }),
+  'person-open': el => openPerson(el.dataset.dir, el.dataset.key),
+  'people-tab': el => { ui.peopleTab = el.dataset.k; refresh(); },
+  'budgets': () => openBudgets(),
+  'csv-export': () => exportCsv(),
+  'al-hide': el => { S.dismissed['al:' + el.dataset.key] = true; S.inboxSeen[el.dataset.key] = true; commit(); },
+  'inbox-go': el => {
+    const e = S.inbox.find(x => x.id === el.dataset.id);
+    if (e?.txId && S.transactions.find(t => t.id === e.txId)) { openTxForm(S.transactions.find(t => t.id === e.txId)); return; }
+    location.hash = '#' + (el.dataset.to || 'home');
+  },
+  'inbox-clear': async () => { if (await ask('Очистить события?', 'Журнал событий удалится. Важные напоминания останутся.', 'Очистить')) { S.inbox = []; commit(); } },
   'goal-add': () => openGoalForm(),
   'goal-open': el => openGoal(el.dataset.id),
   'goal-fund': () => { const a = F.avgMonthly(S); openGoalForm(null, { name: 'Подушка безопасности', icon: '🛟', target: a ? Math.round(a.spending * 3 / 10000) * 10000 : '' }); },
@@ -1672,6 +2431,8 @@ const A = {
   'chat-undo': el => {
     const a = S.chat[+el.dataset.i]?.actions?.[+el.dataset.j];
     if (!a || a.undone) return;
+    if (a.kind === 'person') { const d = S.people.find(x => x.id === a.id); if (d) removePersonDebt(d); }
+    else if (a.kind === 'budget') { if (a.prev) S.budgets[a.id] = a.prev; else delete S.budgets[a.id]; }
     const key = { event: 'events', tx: 'transactions', goal: 'goals', debt: 'debts' }[a.kind];
     if (key) S[key] = S[key].filter(x => x.id !== a.id);
     a.undone = true; commit('Отменено');
@@ -1688,7 +2449,7 @@ const A = {
     },
   }),
   'pin-set': () => openPinSet(),
-  'pin-remove': async () => { if (await ask('Убрать PIN?', 'Приложение будет открываться без кода.', 'Убрать')) { S.settings.pinHash = null; commit('PIN отключён'); } },
+  'pin-remove': async () => { if (await ask('Убрать PIN?', 'Приложение будет открываться без кода.', 'Убрать')) { S.settings.pinHash = null; S.settings.biometric = false; commit('PIN отключён'); } },
   theme: el => { S.settings.theme = el.dataset.v; applyTheme(); commit(); },
   wipe: async () => {
     if (!(await ask('Удалить ВСЕ данные?', 'Операции, календарь, цели — всё будет стёрто с телефона. Сначала сделай резервную копию!', 'Удалить всё', true))) return;
@@ -1720,7 +2481,7 @@ function onClick(e) {
   const t = e.target.closest('[data-a]');
   if (!t || t.closest('.lock')) return;
   const fn = A[t.dataset.a];
-  if (fn) { e.preventDefault(); e.stopPropagation(); if (t.closest('.sheet') && ['go', 'add', 'auto-access'].includes(t.dataset.a)) closeAllSheets(); fn(t, e); }
+  if (fn) { e.preventDefault(); e.stopPropagation(); if (t.closest('.sheet') && ['go', 'add', 'auto-access', 'inbox-go'].includes(t.dataset.a)) closeAllSheets(); fn(t, e); }
 }
 
 // ============ Тема, обновления, «Поделиться» ============
@@ -1748,6 +2509,7 @@ function setupSW() {
 }
 function showUpdate({ version, notes }) {
   if ($('.update-banner')) return;
+  if (!S.inbox.some(e => e.key === 'upd:' + version)) { logEvent({ key: 'upd:' + version, icon: '🎉', title: `Версия ${version}`, text: (notes || []).join(' · ') || 'Доступно обновление', route: 'settings' }); save(); }
   const b = document.createElement('div');
   b.className = 'update-banner';
   b.innerHTML = `<div class="grow"><b>🎉 Вышла версия ${esc(version)}</b>${(notes || []).length ? `<div class="small">${notes.map(esc).join('<br>')}</div>` : ''}</div><button class="btn primary small">Обновить</button>`;
@@ -1833,7 +2595,8 @@ function scheduleSync() {
 function syncNative() {
   if (!N.isNative || !S) return;
   const s = F.safeToSpend(S), t = F.rangeStats(S, U.today(), U.today());
-  N.widget({ title: 'Можно тратить сегодня', perDay: money(s.perDay), neg: s.perDay < 0, sub: `до ${U.fmtDate(s.until)} · ${s.days} ${U.plural(s.days, 'день', 'дня', 'дней')}`, today: `Сегодня −${money(t.spending)}` });
+  N.widget({ title: 'Можно тратить сегодня', perDay: money(s.perDay), neg: s.perDay < 0, sub: `до ${U.fmtDate(s.until)} · ${s.days} ${U.plural(s.days, 'день', 'дня', 'дней')}`, today: `Сегодня −${money(t.spending)}`, save: s.saved ? `🐷 ${money(s.saved)}` : '' });
+  pushSnapshot();
   N.schedule(buildAlarms());
   N.setOptions({ confirm: S.settings.confirmPush !== false });
 }
@@ -1849,6 +2612,12 @@ function buildAlarms() {
   }
   if (st.eveningReminder !== false) {
     for (let i = 0; i < 7; i++) { const d = U.addDays(U.today(), i); out.push({ id: N.intId('e' + d), at: at(d, st.eveningTime || '21:00'), title: 'Итоги дня', text: 'Запиши наличные траты и посмотри, куда ушли деньги сегодня.', route: '#reports-day', channel: 'reports' }); }
+  }
+  for (const d of (S.people || []).filter(F.personOpen)) {
+    if (!d.due || d.due < U.today()) continue;
+    const left = money(F.personLeft(d));
+    if (d.dir === 'i_owe') out.push({ id: N.intId('pb' + d.id + d.due), at: at(U.addDays(d.due, -1), '10:00'), title: 'Завтра вернуть долг', text: `${d.name} — ${left}`, route: '#people', channel: 'reminders' });
+    out.push({ id: N.intId('pd' + d.id + d.due), at: at(d.due, '10:00'), title: d.dir === 'they_owe' ? `Сегодня ${d.name} должен(на) вернуть долг` : 'Сегодня вернуть долг', text: d.dir === 'they_owe' ? `${left}. Можно отправить напоминание из «Долгов».` : `${d.name} — ${left}`, route: '#people', channel: 'reminders' });
   }
   if (st.weeklySummary !== false) {
     for (let i = 0, n = 0; i < 14 && n < 2; i++) {
@@ -1884,8 +2653,11 @@ function processPushQueue() {
     const tx = K.parseNotification(S, it);
     if (!tx) continue;
     const accId = accountForPkg(it);
-    Object.assign(tx, { accountId: accId, source: 'push', pkg: it.pkg, ts: it.ts, created: Date.now() });
-    if (tx.type === 'transfer' && tx.toAccountId === accId) continue;
+    Object.assign(tx, { source: 'push', pkg: it.pkg, ts: it.ts, created: Date.now() });
+    // копилка: пополнение — с карты в копилку, снятие — из копилки на карту, проценты — на саму копилку
+    if (tx.depositDir === 'out') tx.toAccountId = accId;
+    else if (tx.depositDir !== 'interest') tx.accountId = accId;
+    if (tx.type === 'transfer' && tx.toAccountId === tx.accountId) continue;
     const dup = S.transactions.find(x => x.type === tx.type && Math.abs(x.amount - tx.amount) < 1 &&
       ((x.pkg === it.pkg && x.ts === it.ts) || (x.source === 'kaspi' && x.hash === tx.hash) || (x.source === 'push' && x.ts && Math.abs(x.ts - it.ts) < 15 * 60000 && x.pkg !== it.pkg)));
     if (dup) continue;
@@ -1893,6 +2665,7 @@ function processPushQueue() {
     added.push(tx);
   }
   if (!added.length) return;
+  for (const t of added) logEvent({ icon: t.type === 'income' ? '💰' : '📥', title: 'Записал из уведомления', text: `${t.type === 'income' ? '+' : t.type === 'transfer' ? '' : '−'}${money(t.amount)} · ${txTitle(t)}${t.type === 'transfer' ? '' : ' · ' + F.catName(S, t.categoryId)}`, route: 'tx', txId: t.id });
   save(); scheduleSync(); refresh();
   const one = added.length === 1 ? added[0] : null;
   toast(one ? `Записано: ${one.type === 'income' ? '+' : '−'}${money(one.amount)} · ${one.type === 'transfer' ? 'перевод' : F.catName(S, one.categoryId)}` : `Записано из уведомлений: ${added.length}`,
@@ -1940,6 +2713,8 @@ function openReleases() {
 }
 function showApkUpdate(rel, apk) {
   if ($('.update-banner')) return;
+  const ek = 'upd:' + (rel.tag_name || rel.name);
+  if (!S.inbox.some(e => e.key === ek)) { logEvent({ key: ek, icon: '🎉', title: rel.name || 'Новая версия', text: 'Доступно обновление приложения. Нажми «Скачать» в баннере или «Проверить обновление» в настройках.', route: 'settings' }); save(); refresh(); }
   const notes = String(rel.body || '').split('\n').map(x => x.replace(/^[-*]\s*/, '').trim()).filter(Boolean).slice(0, 4);
   const b = document.createElement('div');
   b.className = 'update-banner';
@@ -1979,6 +2754,7 @@ function onVoiceText(text) {
 const SPECIAL = {
   '#add-expense': { after: () => openTxForm(null, { type: 'expense' }) },
   '#voice': { after: () => startVoice() },
+  '#scan-qr': { after: () => startQrScan() },
   '#reports-day': { to: '#reports', before: () => { ui.repKind = 'day'; ui.repDate = U.today(); } },
   '#reports-week': { to: '#reports', before: () => { ui.repKind = 'week'; ui.repDate = U.today(); } },
 };
@@ -2029,9 +2805,12 @@ window.__karmanNative = {
     processPushQueue();
     scheduleSync();
     checkApkUpdate();
+    syncDriveStatus();
     if (route() === 'settings' || route() === 'home') refresh();
   },
-  onPause: () => { if (S) { saveNow().catch(() => { }); syncNative(); } },
+  onPause: () => { if (S) { saveNow().catch(() => { }); syncNative(); pushSnapshot(true); } },
+  onDrive: json => { const o = typeof json === 'string' ? JSON.parse(json) : json; onDrive(o); },
+  onBio: (ok, msg) => { const r = bioResolve; if (!ok && msg) toast(msg); if (r) r(!!ok); },
 };
 
 // ============ Запуск ============
@@ -2054,6 +2833,7 @@ async function boot() {
   const locking = S.settings.pinHash ? lock() : null; // экран PIN появляется до показа данных
   if (!handleSpecialRoute()) render(true);
   setupSW();
+  updateRates();
   if (locking) await locking;
   await handleShared();
   if (!S.settings.onboarded) onboarding();
@@ -2062,6 +2842,8 @@ async function boot() {
     await handleNativeShared();
     syncNative();
     checkApkUpdate();
+    syncDriveStatus();
+    driveAuto();
     if (S.settings.onboarded && !N.hasAccess() && !S.settings.autoAsked) { S.settings.autoAsked = true; save(); autoSetupSheet(); }
   }
 }

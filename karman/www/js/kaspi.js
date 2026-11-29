@@ -71,8 +71,20 @@ export function mapRow(S, r, accountId = 'kaspi') {
     merchant: d || r.op, note: '', op: r.op, created: Date.now(),
     hash: `${r.date}|${r.sign * Math.abs(r.amount)}|${F.normalizeMerchant(d)}`,
   };
-  const deposit = /депозит/i.test(d);
-  if (/сняти/i.test(r.op) && r.sign < 0 && F.acc(S, 'cash')) {
+  const deposit = /депозит|копилк/i.test(d + ' ' + r.op);
+  const dep = deposit ? F.depositAcc(S) : null;
+  if (dep && /вознагражд|начислен|процент/i.test(low) && r.sign > 0) {
+    // проценты по депозиту — доход, зачисляется на сам депозит
+    tx.type = 'income'; tx.categoryId = 'interest'; tx.accountId = dep.id; tx.merchant = 'Проценты по депозиту'; tx.depositDir = 'interest';
+  } else if (dep && dep.id !== accountId) {
+    // есть счёт-копилка: пополнение депозита — перевод в копилку, снятие — перевод обратно
+    tx.type = 'transfer'; tx.categoryId = null;
+    // «Пополнение депозита» — деньги ушли с карты, хотя слово «пополнение» обычно означает приход
+    const into = /(пополнени\S*|перевод\S*|зачислени\S*)\s+(\S+\s+){0,2}(на\s+)?(kaspi\s+)?(депозит|копилк)|на\s+(kaspi\s+)?(депозит|копилк)|в\s+копилку/i.test(low);
+    const outOf = /(с|из)\s+(kaspi\s+)?(депозит|копилк)|сняти\S*\s+(с\s+)?(депозит|копилк)/i.test(low);
+    if (outOf ? false : into || r.sign < 0) { tx.toAccountId = dep.id; tx.depositDir = 'in'; tx.merchant = 'В копилку: ' + dep.name; }
+    else { tx.accountId = dep.id; tx.toAccountId = accountId; tx.depositDir = 'out'; tx.merchant = 'Из копилки: ' + dep.name; }
+  } else if (/сняти/i.test(r.op) && r.sign < 0 && F.acc(S, 'cash')) {
     tx.type = 'transfer'; tx.toAccountId = 'cash'; tx.categoryId = null; tx.merchant = 'Снятие наличных' + (d ? ' · ' + d : '');
   } else if (r.sign > 0) {
     tx.type = 'income';
@@ -126,7 +138,7 @@ export function parsePushText(S, text) {
 }
 
 // Уведомление банка, пойманное Android-приложением: {pkg, app, title, text, ts}
-const OPERATION_RE = /(покупк|оплат|перевод|перевел|пополнен|сняти|плат[её]ж|списан|зачислен|поступ|возврат|получен|отправлен)/i;
+const OPERATION_RE = /(покупк|оплат|перевод|перевел|пополнен|сняти|плат[её]ж|списан|зачислен|поступ|возврат|получен|отправлен|вознагражд|начислен)/i;
 const PROMO_RE = /(скидк|акци|розыгрыш|предлож|одобрен|доступен кредит|лимит до|выиграй|успей|подарок|промокод)/i;
 export function parseNotification(S, it) {
   const full = `${it.title || ''}\n${it.text || ''}`;

@@ -21,6 +21,20 @@ export const scanQr = () => isNative && typeof NB.scanQr === 'function' && (safe
 export const loadPageText = url => isNative && typeof NB.loadPageText === 'function' && (safe(() => NB.loadPageText(url)), true);
 export const shareText = (title, text) => isNative && safe(() => NB.shareText(title, text));
 export const shareFile = (name, mime, b64) => isNative && safe(() => NB.shareFile(name, mime, b64), false);
+// Есть ли метод в установленной версии APK (старые сборки его не знают)
+export const has = name => isNative && typeof NB[name] === 'function';
+// Снимок данных для фоновой копии в Google Диск (хранится внутри приложения)
+export const saveSnapshot = json => has('saveSnapshot') && safe(() => NB.saveSnapshot(json), false);
+// Google Диск. Ответы приходят в window.__karmanNative.onDrive({...})
+export const driveConnect = () => has('driveConnect') && (safe(() => NB.driveConnect()), true);
+export const driveBackupNow = (silent = false) => has('driveBackupNow') && (safe(() => NB.driveBackupNow(!!silent)), true);
+export const driveRestore = () => has('driveRestore') && (safe(() => NB.driveRestore()), true);
+export const driveTakeRestore = () => has('driveTakeRestore') ? safe(() => NB.driveTakeRestore(), '') : '';
+export const driveDisconnect = () => has('driveDisconnect') && safe(() => NB.driveDisconnect());
+export const driveStatus = () => has('driveStatus') ? parse(safe(() => NB.driveStatus(), '{}'), {}) : null;
+// Отпечаток пальца / лицо. Ответ в window.__karmanNative.onBio(ok, msg)
+export const bioAvailable = () => has('bioAvailable') && safe(() => NB.bioAvailable(), false);
+export const bioAuth = () => has('bioAuth') && (safe(() => NB.bioAuth()), true);
 export function openUrl(url) {
   if (isNative) safe(() => NB.openUrl(url));
   else window.open(url, '_blank', 'noopener');

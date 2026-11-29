@@ -11,6 +11,7 @@ export function catByName(S, name, type) {
   const pool = S.categories.filter(c => !type || c.type === type);
   return pool.find(c => c.name.toLowerCase() === n)
     || pool.find(c => c.name.toLowerCase().includes(n) || n.includes(c.name.toLowerCase()))
+    || (n.split(/\s+/)[0].length >= 4 ? pool.find(c => c.name.toLowerCase().split(/\s+/)[0] === n.split(/\s+/)[0]) : null)
     || null;
 }
 
@@ -90,7 +91,8 @@ function affects(tx, id) { return tx.accountId === id || (tx.type === 'transfer'
 export function txDelta(tx, id) {
   if (tx.type === 'expense') return tx.accountId === id ? -tx.amount : 0;
   if (tx.type === 'income') return tx.accountId === id ? tx.amount : 0;
-  if (tx.type === 'transfer') return (tx.accountId === id ? -tx.amount : 0) + (tx.toAccountId === id ? tx.amount : 0);
+  // toAmount — сколько пришло на счёт в другой валюте (перевод $ ↔ ₸)
+  if (tx.type === 'transfer') return (tx.accountId === id ? -tx.amount : 0) + (tx.toAccountId === id ? (tx.toAmount ?? tx.amount) : 0);
   return 0;
 }
 // Остаток = зафиксированный остаток («якорь») + всё, что было после него.
@@ -106,7 +108,54 @@ export function accountBalance(S, a) {
   }
   return b;
 }
-export const totalBalance = S => U.sum(S.accounts.filter(a => !a.hidden), a => accountBalance(S, a));
+// ---------- Валюты ----------
+export const CURRENCIES = { KZT: '₸', USD: '$', EUR: '€', RUB: '₽', KGS: 'сом', UZS: 'сўм', CNY: '¥', GBP: '£', TRY: '₺', AED: 'AED' };
+export const accCur = a => a?.currency || 'KZT';
+// Сколько тенге за 1 единицу валюты (свой курс счёта важнее общего)
+export function rate(S, cur, a = null) {
+  if (!cur || cur === 'KZT') return 1;
+  if (a?.fx > 0) return a.fx;
+  return S.rates?.kzt?.[cur] || 0;
+}
+export const accRate = (S, a) => rate(S, accCur(a), a);
+export function txKzt(S, tx, amount = tx.amount) {
+  const a = acc(S, tx.accountId);
+  if (accCur(a) === 'KZT') return amount;
+  return amount * (tx.fx || accRate(S, a));
+}
+export const fmtCur = (n, cur = 'KZT') => cur === 'KZT' ? U.money(n) : U.money(n).replace(' ₸', ' ' + (CURRENCIES[cur] || cur));
+export const accKzt = (S, a) => accountBalance(S, a) * accRate(S, a);
+
+// ---------- Виды счетов ----------
+// kind: card | cash | deposit (копилка, депозит) | family (операции семьи — не влияют на мой баланс)
+export const isDeposit = a => a?.kind === 'deposit';
+export const isFamily = a => a?.kind === 'family';
+export const depositAccounts = S => S.accounts.filter(a => isDeposit(a) && !a.hidden);
+export const depositAcc = S => depositAccounts(S)[0] || null;
+const own = a => !a.hidden && !isFamily(a);
+// Деньги, которые можно тратить: карты и наличные без копилки
+export const spendableBalance = S => U.sum(S.accounts.filter(a => own(a) && !isDeposit(a)), a => accKzt(S, a));
+export const savingsBalance = S => U.sum(depositAccounts(S), a => accKzt(S, a));
+export const totalBalance = S => U.sum(S.accounts.filter(own), a => accKzt(S, a));
+// Проценты за месяц и прогноз копилки на n месяцев (ежемесячная капитализация + пополнения)
+export function depositForecast(S, months = 12, monthly = null) {
+  const list = depositAccounts(S).map(a => ({ a, bal: accKzt(S, a), r: (+a.rate || 0) / 100 / 12 }));
+  const add = monthly ?? avgDepositTopUp(S);
+  const total0 = U.sum(list, x => x.bal);
+  const perMonth = U.sum(list, x => x.bal * x.r);
+  let bal = list.map(x => x.bal), interest = 0;
+  const w = total0 > 0 ? list.map(x => x.bal / total0) : list.map(() => 1 / (list.length || 1));
+  for (let m = 0; m < months; m++) {
+    bal = bal.map((b, i) => { const inc = b * list[i].r; interest += inc; return b + inc + add * w[i]; });
+  }
+  return { now: total0, perMonth, monthly: add, months, total: U.sum(bal, b => b), interest, added: add * months };
+}
+// Сколько в среднем пополняется копилка за месяц (последние 3 месяца)
+export function avgDepositTopUp(S) {
+  const ym = U.curYm(), from = U.addMonthsYm(ym, -3) + '-01', to = U.dayInYm(U.addMonthsYm(ym, -1), 31);
+  const st = rangeStats(S, from, to);
+  return Math.max(0, (st.depIn - st.depOut) / 3);
+}
 export function setBalance(S, id, amount, date = U.today()) {
   const a = acc(S, id);
   if (a) a.anchor = { amount, date, ts: date === U.today() ? Date.now() : 0 };
@@ -124,17 +173,34 @@ export function txSplit(S, tx) {
 }
 
 // Статистика за любой период (from..to включительно, даты YYYY-MM-DD)
-export function rangeStats(S, from, to) {
-  const r = { from, to, income: 0, spending: 0, savings: 0, byCat: {}, incByCat: {}, groups: { need: 0, want: 0, save: 0 }, count: 0, byDay: {}, byAcc: {}, top: [], txs: [] };
+export function rangeStats(S, from, to, opts = {}) {
+  const r = { from, to, income: 0, spending: 0, savings: 0, depIn: 0, depOut: 0, byCat: {}, incByCat: {}, groups: { need: 0, want: 0, save: 0 }, count: 0, byDay: {}, byAcc: {}, top: [], txs: [] };
+  const fam = opts.family;
   for (const tx of S.transactions) {
-    if (tx.date < from || tx.date > to || tx.type === 'transfer') continue;
+    if (tx.date < from || tx.date > to) continue;
+    const a = acc(S, tx.accountId);
+    // операции семьи считаем, только когда смотрим семейную статистику
+    // opts.family: нет — только мои; 'all' — мои + вся семья; id счёта — только этот член семьи
+    if (isFamily(a)) { if (fam !== 'all' && fam !== a.id) continue; }
+    else if (fam && fam !== 'all') continue;
+    if (tx.type === 'transfer') {
+      // в копилку = накопления, из копилки = забрал накопленное
+      const to = acc(S, tx.toAccountId);
+      if (isDeposit(to) && !isDeposit(a)) { const v = txKzt(S, tx); r.depIn += v; r.savings += v; r.groups.save += v; }
+      else if (isDeposit(a) && !isDeposit(to)) { const v = txKzt(S, tx); r.depOut += v; r.savings -= v; }
+      continue;
+    }
     const c = cat(S, tx.categoryId);
     if (c?.excluded) continue;
     r.txs.push(tx);
-    if (tx.type === 'income') { r.income += tx.amount; r.incByCat[tx.categoryId] = (r.incByCat[tx.categoryId] || 0) + tx.amount; continue; }
+    if (tx.type === 'income') { const v = txKzt(S, tx); r.income += v; r.incByCat[tx.categoryId] = (r.incByCat[tx.categoryId] || 0) + v; continue; }
     r.count++;
     let spent = 0;
-    for (const [cid, v] of Object.entries(txSplit(S, tx))) {
+    // разделённый счёт: друзья вернут свою часть — в траты идёт только моя доля
+    const share = tx.sharedOut > 0 && tx.amount > 0 ? Math.max(0, tx.amount - tx.sharedOut) / tx.amount : 1;
+    const fx = txKzt(S, tx, 1);
+    for (let [cid, v] of Object.entries(txSplit(S, tx))) {
+      v *= share * fx;
       const cc = cat(S, cid) || c;
       const g = cc?.group || 'want';
       if (cc?.excluded) continue;
@@ -148,10 +214,11 @@ export function rangeStats(S, from, to) {
       r.byAcc[tx.accountId] = (r.byAcc[tx.accountId] || 0) + spent;
     }
   }
-  r.top = r.txs.filter(t => t.type === 'expense' && cat(S, t.categoryId)?.group !== 'save').sort((a, b) => b.amount - a.amount).slice(0, 5);
+  r.groups.save = Math.max(0, r.groups.save);
+  r.top = r.txs.filter(t => t.type === 'expense' && cat(S, t.categoryId)?.group !== 'save').sort((a, b) => txKzt(S, b) - txKzt(S, a)).slice(0, 5);
   return r;
 }
-export const monthStats = (S, ym) => ({ ...rangeStats(S, ym + '-01', ym + '-31'), ym });
+export const monthStats = (S, ym, opts) => ({ ...rangeStats(S, ym + '-01', ym + '-31', opts), ym });
 
 // ---------- Периоды для отчётов ----------
 export function period(kind, date) {
@@ -350,8 +417,9 @@ export function safeToSpend(S) {
   const due = U.sum([...overdue(S), ...occurrencesBetween(S, t, U.addDays(until, -1))]
     .filter(o => o.ev.type === 'expense' && isOpen(o)), o => o.ev.amount);
   const goals = Math.round(U.sum(S.goals.filter(g => !goalPlan(g).done), g => goalPlan(g).perMonth || 0) * Math.min(1, days / 30));
-  const bal = totalBalance(S);
-  return { perDay: (bal - due - goals) / days, until, days, due, goals, bal };
+  // копилку не трогаем: «можно тратить» считается только по картам и наличным
+  const bal = spendableBalance(S);
+  return { perDay: (bal - due - goals) / days, until, days, due, goals, bal, saved: savingsBalance(S) };
 }
 
 // Поиск регулярных платежей в истории (подписки, связь, аренда переводом и т.п.)
@@ -417,7 +485,7 @@ export function tips(S) {
   const st = monthStats(S, ym);
   const avg = avgMonthly(S, 3);
   const dayOfMonth = +U.today().slice(8, 10);
-  const bal = totalBalance(S);
+  const bal = spendableBalance(S);
 
   if (st.income > 0 && st.spending > st.income) {
     out.push({ lvl: 'bad', icon: '⚠️', title: 'Расходы больше доходов', text: `В этом месяце потрачено ${U.money(st.spending)} при доходе ${U.money(st.income)}. Посмотри, что можно отложить до следующего месяца.` });
@@ -557,4 +625,179 @@ export function storeIndex(S, idx = priceIndex(S)) {
   return Object.values(st)
     .map(o => ({ ...o, index: o.ratios.length ? avgOf(o.ratios) : null }))
     .sort((a, b) => (a.index ?? 99) - (b.index ?? 99) || b.spent - a.spent);
+}
+
+// ---------- Долги людям (мне должны / я должен) ----------
+// d: {id, name, dir: 'they_owe'|'i_owe', amount, date, due, note, payments:[{date, amount, txId}], closed}
+export const personPaid = d => U.sum(d.payments || [], p => p.amount);
+export const personLeft = d => Math.max(0, (d.amount || 0) - personPaid(d));
+export const personOpen = d => !d.closed && personLeft(d) > 0.5;
+export function peopleTotals(S) {
+  const open = (S.people || []).filter(personOpen);
+  const they = open.filter(d => d.dir === 'they_owe'), me = open.filter(d => d.dir === 'i_owe');
+  const t = U.today();
+  return {
+    owedToMe: U.sum(they, personLeft), iOwe: U.sum(me, personLeft),
+    theyCount: new Set(they.map(d => d.name.toLowerCase())).size, meCount: new Set(me.map(d => d.name.toLowerCase())).size,
+    overdue: open.filter(d => d.due && d.due < t),
+  };
+}
+// Сводка по человеку (у одного человека может быть несколько записей)
+export function peopleByName(S, dir) {
+  const map = {};
+  for (const d of (S.people || []).filter(x => x.dir === dir)) {
+    const k = d.name.trim().toLowerCase();
+    const o = map[k] ||= { key: k, name: d.name.trim(), left: 0, total: 0, items: [], due: null, overdue: false };
+    o.items.push(d);
+    if (personOpen(d)) {
+      o.left += personLeft(d);
+      if (d.due && (!o.due || d.due < o.due)) o.due = d.due;
+    }
+    o.total += d.amount;
+  }
+  const t = U.today();
+  return Object.values(map).map(o => ({ ...o, overdue: !!o.due && o.due < t, open: o.left > 0.5 }))
+    .sort((a, b) => (b.open - a.open) || (b.overdue - a.overdue) || b.left - a.left);
+}
+
+// ---------- Бюджеты (лимиты по категориям на месяц) ----------
+export function budgetStatus(S, ym = U.curYm()) {
+  const st = monthStats(S, ym);
+  const [y, m] = ym.split('-').map(Number);
+  const dim = U.daysInMonth(y, m);
+  const day = ym === U.curYm() ? +U.today().slice(8) : dim;
+  return Object.entries(S.budgets || {}).filter(([c, lim]) => lim > 0 && cat(S, c)).map(([c, limit]) => {
+    const spent = st.byCat[c] || 0;
+    const pct = spent / limit;
+    const forecast = day < dim && day >= 5 ? spent / day * dim : spent;
+    return { catId: c, limit, spent, left: limit - spent, pct, forecast, over: spent > limit, warn: pct >= 0.8 || forecast > limit * 1.05 };
+  }).sort((a, b) => b.pct - a.pct);
+}
+
+// ---------- Чистый капитал ----------
+export function netWorth(S) {
+  const spend = spendableBalance(S), deposits = savingsBalance(S);
+  const accounts = spend + deposits;
+  const goals = U.sum(S.goals || [], g => g.saved || 0);
+  const pt = peopleTotals(S);
+  const loans = U.sum((S.debts || []).filter(d => d.balance > 0), d => d.balance);
+  return { accounts, spend, deposits, goals, owedToMe: pt.owedToMe, iOwe: pt.iOwe, loans, total: accounts + pt.owedToMe - pt.iOwe - loans };
+}
+
+// ---------- Центр уведомлений: что требует внимания прямо сейчас ----------
+export function alerts(S) {
+  const out = [], t = U.today();
+  for (const o of overdue(S)) {
+    out.push({ key: `ov:${o.ev.id}:${o.ym}`, lvl: 'bad', icon: '⏰', title: o.ev.type === 'income' ? `Не отмечено поступление: ${o.ev.title}` : `Просрочен платёж: ${o.ev.title}`, text: `${U.money(o.ev.amount)} · ${U.fmtDate(o.date)}. Если уже ${o.ev.type === 'income' ? 'пришло' : 'оплатил'} — отметь в календаре.`, route: 'cal' });
+  }
+  for (const o of occurrencesBetween(S, t, U.addDays(t, 1)).filter(isOpen)) {
+    out.push({ key: `up:${o.ev.id}:${o.ym}`, lvl: 'warn', icon: o.ev.type === 'income' ? '💰' : '📅', title: `${o.date === t ? 'Сегодня' : 'Завтра'}: ${o.ev.title}`, text: `${o.ev.type === 'income' ? 'Поступление' : 'Платёж'} ${U.money(o.ev.amount)}`, route: 'cal' });
+  }
+  for (const d of (S.people || []).filter(personOpen)) {
+    if (!d.due || d.due > U.addDays(t, 1)) continue;
+    const late = d.due < t;
+    out.push({ key: `pp:${d.id}:${d.due}:${late ? 'l' : 's'}`, lvl: late ? 'bad' : 'warn', icon: '🤝',
+      title: d.dir === 'they_owe' ? `${d.name} ${late ? 'не вернул(а) долг' : 'должен(на) вернуть ' + (d.due === t ? 'сегодня' : 'завтра')}` : `${late ? 'Просрочен' : d.due === t ? 'Сегодня' : 'Завтра'} возврат долга: ${d.name}`,
+      text: `${U.money(personLeft(d))}${late ? ` · срок был ${U.fmtDate(d.due)}` : ''}`, route: 'people' });
+  }
+  const ym = U.curYm();
+  for (const b of budgetStatus(S, ym)) {
+    if (!(b.pct >= 0.8)) continue;
+    const c = cat(S, b.catId);
+    out.push({ key: `bg:${b.catId}:${ym}:${b.over ? 100 : 80}`, lvl: b.over ? 'bad' : 'warn', icon: c?.icon || '📊', title: b.over ? `Бюджет превышен: ${c?.name}` : `Бюджет почти исчерпан: ${c?.name}`, text: `${U.money(b.spent)} из ${U.money(b.limit)} (${Math.round(b.pct * 100)}%)`, route: 'stats' });
+  }
+  const sts = safeToSpend(S);
+  if (S.transactions.length && sts.perDay < 0) out.push({ key: `neg:${t}`, lvl: 'bad', icon: '🧯', title: 'До зарплаты не хватает денег', text: `Не хватает ${U.money(-sts.perDay * sts.days)} с учётом обязательных платежей.`, route: 'home' });
+  for (const g of S.goals || []) {
+    if (goalPlan(g).done) out.push({ key: `goal:${g.id}`, lvl: 'good', icon: '🎉', title: `Цель достигнута: ${g.name}`, text: `Накоплено ${U.money(g.saved)}`, route: 'goals' });
+  }
+  return out;
+}
+
+
+// ---------- Подписки ----------
+const SUB_RE = /(подписк|yandex|яндекс плюс|кинопоиск|netflix|spotify|apple|icloud|google one|youtube|chatgpt|openai|telegram premium|ivi|okko|start|kion|megogo|steam|playstation|xbox|boosty|patreon|vk музыка|boom)/i;
+export const isSubscription = (S, ev) => ev.type === 'expense' && ev.recurring && (ev.sub || ev.categoryId === 'subs' || SUB_RE.test(ev.title || ''));
+export function subscriptions(S) {
+  const t = U.today();
+  const list = S.events.filter(ev => isSubscription(S, ev)).map(ev => {
+    const next = occurrencesBetween(S, t, U.addDays(t, 40)).find(o => o.ev.id === ev.id && isOpen(o));
+    const monthly = ev.every === 'year' ? ev.amount / 12 : ev.amount;
+    return { ev, monthly, yearly: monthly * 12, next: next?.date || null };
+  }).sort((a, b) => b.monthly - a.monthly);
+  // похожие на подписку списания из истории, которых нет в календаре
+  const found = detectRecurring(S).filter(x => x.categoryId === 'subs' || SUB_RE.test(x.title));
+  return { list, found, monthly: U.sum(list, x => x.monthly), yearly: U.sum(list, x => x.yearly) };
+}
+
+// ---------- Копилка на сдачу (округление трат) ----------
+export function roundUpPending(S) {
+  const step = +S.settings.roundUp || 0;
+  if (!step) return { step: 0, total: 0, count: 0 };
+  const since = S.settings.roundUpSince || 0;
+  let total = 0, count = 0;
+  for (const tx of S.transactions) {
+    if (tx.type !== 'expense' || (tx.created || 0) <= since || isFamily(acc(S, tx.accountId))) continue;
+    if (cat(S, tx.categoryId)?.excluded || cat(S, tx.categoryId)?.group === 'save') continue;
+    const v = txKzt(S, tx);
+    const d = Math.ceil(v / step) * step - v;
+    if (d > 0.5) { total += d; count++; }
+  }
+  return { step, total: Math.round(total), count };
+}
+
+// ---------- Челленджи экономии ----------
+export const CHALLENGES = [
+  { kind: 'nocat', cat: 'cafe', days: 7, icon: '☕', title: 'Неделя без кафе и доставки', text: 'Ни одной траты в «Кафе и доставка» 7 дней. Готовим дома.' },
+  { kind: 'nocat', cat: 'transport', days: 7, icon: '🚶', title: 'Неделя без такси', text: 'Автобус, пешком, с друзьями — только не такси.', match: /такси|taxi|yandex go|яндекс го|indrive|uber|bolt/i },
+  { kind: 'nocat', cat: 'clothes', days: 30, icon: '👕', title: 'Месяц без новой одежды', text: '30 дней не покупать одежду и обувь.' },
+  { kind: 'nocat', cat: 'fun', days: 14, icon: '🎮', title: '2 недели без развлечений за деньги', text: 'Бесплатные прогулки, парки, книги.' },
+  { kind: 'daily', limit: 5000, days: 7, icon: '🎯', title: 'Не больше 5 000 ₸ в день', text: 'Неделя, когда каждый день укладываешься в лимит (без обязательных платежей).' },
+  { kind: 'nospend', target: 8, days: 30, icon: '🧘', title: '8 дней без трат за месяц', text: 'Дни, когда не потратил ни тенге на необязательное.' },
+];
+function chTxs(S, ch, from, to) {
+  return S.transactions.filter(t => t.type === 'expense' && t.date >= from && t.date <= to && !isFamily(acc(S, t.accountId)) && !cat(S, t.categoryId)?.excluded);
+}
+export function challengeStatus(S, ch) {
+  const t = U.today();
+  const end = U.addDays(ch.start, ch.days - 1);
+  const to = t < end ? t : end;
+  const passed = Math.max(0, Math.min(ch.days, U.daysBetween(ch.start, to) + 1));
+  const finished = t > end;
+  const r = { end, passed, left: Math.max(0, ch.days - passed), progress: passed / ch.days, failed: false, done: false, saved: 0, note: '' };
+  const tpl = CHALLENGES.find(x => x.kind === ch.kind && (x.cat || '') === (ch.cat || '') && (x.limit || 0) === (ch.limit || 0)) || {};
+  const list = chTxs(S, ch, ch.start, to);
+  if (ch.kind === 'nocat') {
+    const re = tpl.match;
+    const isHit = x => re ? re.test(`${x.note || ''} ${x.merchant || ''}`) : x.categoryId === ch.cat;
+    const hits = list.filter(isHit);
+    if (hits.length) { r.failed = true; r.note = `Сорвался ${U.fmtDate(hits[0].date)}: ${hits[0].note || hits[0].merchant || catName(S, hits[0].categoryId)}`; }
+    // сколько обычно уходит на это за такой же срок (по последним 90 дням до старта)
+    const before = chTxs(S, ch, U.addDays(ch.start, -90), U.addDays(ch.start, -1)).filter(isHit);
+    r.saved = U.sum(before, x => txKzt(S, x)) / 90 * passed;
+  } else if (ch.kind === 'daily') {
+    let ok = 0, lastBad = null;
+    for (let i = 0; i < passed; i++) {
+      const d = U.addDays(ch.start, i);
+      const sp = U.sum(list.filter(x => x.date === d && cat(S, x.categoryId)?.group === 'want'), x => txKzt(S, x));
+      if (sp <= ch.limit) ok++; else lastBad = d;
+    }
+    r.ok = ok;
+    if (lastBad) { r.failed = true; r.note = `${U.fmtDate(lastBad)} вышел за лимит`; }
+    r.progress = ok / ch.days;
+  } else if (ch.kind === 'nospend') {
+    let ok = 0;
+    for (let i = 0; i < passed; i++) {
+      const d = U.addDays(ch.start, i);
+      if (d === t) continue; // сегодняшний день ещё не закончился
+      if (!list.some(x => x.date === d && cat(S, x.categoryId)?.group === 'want')) ok++;
+    }
+    r.ok = ok; r.progress = Math.min(1, ok / ch.target);
+    if (ok >= ch.target) r.done = true;
+    else if (finished) r.failed = true;
+    r.note = `${ok} из ${ch.target} дней без трат`;
+    return r;
+  }
+  if (finished && !r.failed) r.done = true;
+  return r;
 }
