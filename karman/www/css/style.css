@@ -457,3 +457,15 @@ h2.sec { font-size: 15px; margin: 18px 4px 8px; color: var(--muted); font-weight
 .wd span { font-size: 11px; color: var(--muted); }
 .nospend { display: flex; gap: 12px; align-items: center; background: color-mix(in srgb, var(--pos) 14%, var(--card)); }
 .ns-ic { font-size: 32px; }
+
+/* 1.5.1 */
+.chart .avgtext { paint-order: stroke; stroke: var(--card); stroke-width: 3px; stroke-linejoin: round; }
+.calc summary { font-weight: 700; cursor: pointer; }
+.calc .form { margin-top: 10px; }
+.calc-out { margin-top: 6px; }
+
+/* 1.6: раскладка выписки, валюты */
+.imp .route { color: var(--accent); margin-top: 3px; line-height: 1.3; }
+.eq { display: block; font-size: 11px; font-weight: 500; color: var(--muted); }
+b.right .eq, .amt .eq { text-align: right; }
+.menu button.on { box-shadow: inset 0 0 0 1.5px var(--accent); }
