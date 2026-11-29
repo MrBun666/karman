@@ -426,7 +426,7 @@ public class MainActivity extends Activity {
                 public void onAuthenticationError(int code, CharSequence msg) {
                     boolean quiet = code == BiometricPrompt.BIOMETRIC_ERROR_USER_CANCELED
                             || code == BiometricPrompt.BIOMETRIC_ERROR_CANCELED
-                            || code == BiometricPrompt.BIOMETRIC_ERROR_NEGATIVE_BUTTON;
+                            || code == 13; // нажата кнопка «PIN-код» (константа скрыта в Android API)
                     bio(false, quiet || msg == null ? null : msg.toString());
                 }
             });
