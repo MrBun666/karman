@@ -244,14 +244,19 @@ export function report(S, kind, date) {
   const prev = rangeStats(S, pp.from, pp.to);
   const t = U.today();
   const current = t >= p.from && t <= p.to;
-  const elapsed = current ? U.daysBetween(p.from, t) + 1 : p.days;
+  const ds = dayStats(S, p.from, p.to);
+  // сколько дней периода реально учитывалось (до начала учёта и будущие дни не считаем)
+  const elapsed = Math.max(1, ds.days.filter(x => x.tracked).length);
   const withPrev = { day: 'вчерашним днём', week: 'прошлой неделей', month: 'прошлым месяцем' }[kind];
   // сравниваем, только если в прошлом периоде достаточно данных (иначе выйдут «+3000%»)
   const change = prev.count >= (kind === 'day' ? 1 : 3) ? pct(st.spending, prev.spending) : null;
   const ins = [];
 
   if (!st.count && !st.income) {
-    ins.push('За этот период операций нет.');
+    const tr = ds.days.filter(x => x.tracked);
+    if (!tr.length) ins.push(`Учёт начат с ${U.fmtDate(ds.start)} — за этот период данных нет.`);
+    else if (kind === 'day') ins.push(p.from === t ? 'Сегодня пока ни одной траты 👍' : '🎉 День без трат — так держать!');
+    else ins.push(`Ни одной траты за ${tr.length} ${U.plural(tr.length, 'день', 'дня', 'дней')} — все дни без трат 🎉`);
   } else {
     if (change != null && prev.spending > 0 && !(current && kind !== 'day')) {
       if (change >= 15) {
@@ -263,11 +268,10 @@ export function report(S, kind, date) {
     const topCat = Object.entries(st.byCat).sort((a, b) => b[1] - a[1])[0];
     if (topCat && st.spending > 0) ins.push(`Больше всего ушло на «${catName(S, topCat[0])}»: ${U.money(topCat[1])} (${Math.round(topCat[1] / st.spending * 100)}% трат).`);
     if (kind !== 'day') {
-      const daysWith = Object.keys(st.byDay).length;
-      const zero = elapsed - daysWith;
-      if (zero > 0) ins.push(`Дней без трат: ${zero} из ${elapsed}.`);
-      const maxDay = Object.entries(st.byDay).sort((a, b) => b[1] - a[1])[0];
-      if (maxDay && daysWith > 1) ins.push(`Самый затратный день — ${U.fmtDate(maxDay[0])}: ${U.money(maxDay[1])}.`);
+      if (ds.zeroDays > 0) ins.push(`Дней без трат: ${ds.zeroDays} из ${ds.trackedDays}${ds.zeroDays >= ds.trackedDays / 3 ? ' — отличный результат!' : '.'}`);
+      else if (ds.trackedDays >= 3) ins.push(`Ни одного дня без трат за ${ds.trackedDays} ${U.plural(ds.trackedDays, 'день', 'дня', 'дней')}. Попробуй хотя бы один день в неделю ничего не покупать.`);
+      if (ds.max && ds.activeDays > 1) ins.push(`Самый затратный день — ${U.fmtDate(ds.max.date)}: ${U.money(ds.max.spent)}.`);
+      if (ds.activeDays && ds.zeroDays) ins.push(`В среднем ${U.money(ds.avgDay)} в день с учётом дней без трат; в дни, когда тратил, — ${U.money(ds.avgActive)}.`);
       const cafeN = st.txs.filter(x => x.categoryId === 'cafe').length;
       if (cafeN >= 3) ins.push(`Кафе и доставка: ${cafeN} ${U.plural(cafeN, 'раз', 'раза', 'раз')} на ${U.money(st.byCat.cafe || 0)}.`);
     }
@@ -294,7 +298,7 @@ export function report(S, kind, date) {
   const occ = occurrencesBetween(S, p.from, p.to).filter(o => o.ev.type === 'expense');
   const pays = { total: U.sum(occ, o => o.ev.amount), paid: U.sum(occ.filter(o => o.paidTx), o => o.ev.amount), open: occ.filter(isOpen), count: occ.length };
 
-  return { p, st, prev, change, current, elapsed, insights: ins, limit, pays, avgDay: st.spending / elapsed };
+  return { p, st, prev, change, current, elapsed, insights: ins, limit, pays, ds, avgDay: ds.avgDay };
 }
 
 export function reportText(S, r) {
@@ -314,8 +318,12 @@ export function reportText(S, r) {
 export function avgMonthly(S, n = 3) {
   const ym = U.curYm();
   const months = [];
+  // месяц, в котором учёт начался позже 7-го числа, неполный — он занизил бы среднее
+  const start = trackingStart(S);
   for (let i = 1; i <= 12 && months.length < n; i++) {
-    const st = monthStats(S, U.addMonthsYm(ym, -i));
+    const m = U.addMonthsYm(ym, -i);
+    if (U.dayInYm(m, 31) < start || start > m + '-07') break;
+    const st = monthStats(S, m);
     if (st.count || st.income) months.push(st);
   }
   if (!months.length) return null;
@@ -711,6 +719,12 @@ export function alerts(S) {
   for (const g of S.goals || []) {
     if (goalPlan(g).done) out.push({ key: `goal:${g.id}`, lvl: 'good', icon: '🎉', title: `Цель достигнута: ${g.name}`, text: `Накоплено ${U.money(g.saved)}`, route: 'goals' });
   }
+  // серия дней без трат (считаем только завершённые дни)
+  if (S.transactions.length) {
+    const sk = noSpendStreak(S);
+    const ms = [30, 14, 7, 3].find(m => sk.pastDays >= m);
+    if (ms) out.push({ key: `ns:${U.addDays(t, -sk.pastDays)}:${ms}`, lvl: 'good', icon: '🔥', title: `${sk.pastDays} ${U.plural(sk.pastDays, 'день', 'дня', 'дней')} подряд без трат!`, text: 'Отличная серия — деньги остаются в кармане.', route: 'stats' });
+  }
   return out;
 }
 
@@ -800,4 +814,100 @@ export function challengeStatus(S, ch) {
   }
   if (finished && !r.failed) r.done = true;
   return r;
+}
+
+// ---------- Дни без трат и ритм трат ----------
+// С какого дня ведётся учёт: дни раньше не считаются «днями без трат»
+export function trackingStart(S) {
+  let min = null;
+  for (const t of S.transactions) {
+    if (isFamily(acc(S, t.accountId))) continue;
+    if (!min || t.date < min) min = t.date;
+  }
+  const ob = S.settings.startDate;
+  if (ob && S.settings.startManual) return ob;
+  if (ob && (!min || ob < min)) min = ob;
+  return min || U.today();
+}
+// Подробно по каждому дню периода. Траты — как в статистике: без переводов, накоплений и долгов
+export function dayStats(S, from, to) {
+  const t = U.today(), start = trackingStart(S);
+  const st = rangeStats(S, from, to);
+  const days = [];
+  for (let d = from; d <= to; d = U.addDays(d, 1)) {
+    const spent = st.byDay[d] || 0;
+    const tracked = d >= start && d <= t;
+    days.push({ date: d, spent, tracked, future: d > t, today: d === t, zero: tracked && spent < 0.5, before: d < start });
+  }
+  const tracked = days.filter(x => x.tracked);
+  // сегодняшний день ещё не закончился — в «дни без трат» его не записываем, пока он не прошёл
+  const done = tracked.filter(x => !x.today || x.spent >= 0.5);
+  const zero = done.filter(x => x.zero);
+  const active = tracked.filter(x => x.spent >= 0.5);
+  const max = active.reduce((m, x) => (!m || x.spent > m.spent ? x : m), null);
+  const total = U.sum(tracked, x => x.spent);
+  return {
+    days, st, start,
+    trackedDays: done.length || tracked.length,
+    zeroDays: zero.length, activeDays: active.length,
+    avgDay: total / Math.max(1, done.length || tracked.length),
+    avgActive: active.length ? total / active.length : 0,
+    max,
+  };
+}
+// Серии дней без трат: текущая (включая сегодня, если пока ничего не потрачено) и лучшая
+export function noSpendStreak(S) {
+  const t = U.today(), start = trackingStart(S);
+  const from = U.addDays(t, -365) > start ? U.addDays(t, -365) : start;
+  const st = rangeStats(S, from, t);
+  let best = 0, run = 0;
+  for (let d = from; d <= t; d = U.addDays(d, 1)) {
+    if ((st.byDay[d] || 0) < 0.5) { run++; if (d !== t) best = Math.max(best, run); } else run = 0;
+  }
+  const todayClean = (st.byDay[t] || 0) < 0.5;
+  // текущая: дни подряд без трат, заканчивая вчера (+ сегодня, если пока чисто)
+  let cur = 0;
+  for (let d = U.addDays(t, -1); d >= start && (st.byDay[d] || 0) < 0.5; d = U.addDays(d, -1)) cur++;
+  const current = cur + (todayClean ? 1 : 0);
+  return { current, pastDays: cur, best: Math.max(best, current), todayClean, start };
+}
+// Средние траты по дням недели (Пн..Вс) за последние n дней учёта
+export function weekdayPattern(S, n = 90) {
+  const t = U.today(), start = trackingStart(S);
+  const to = U.addDays(t, -1);
+  let from = U.addDays(t, -n);
+  if (from < start) from = start;
+  const sum = [0, 0, 0, 0, 0, 0, 0], cnt = [0, 0, 0, 0, 0, 0, 0];
+  if (from > to) return { avg: sum, days: 0 };
+  const st = rangeStats(S, from, to);
+  let days = 0;
+  for (let d = from; d <= to; d = U.addDays(d, 1)) {
+    const w = (U.parseYmd(d).getDay() + 6) % 7;
+    sum[w] += st.byDay[d] || 0; cnt[w]++; days++;
+  }
+  return { avg: sum.map((s, i) => cnt[i] ? s / cnt[i] : 0), days };
+}
+// Где чаще всего тратишь (по магазинам/получателям)
+export function topMerchants(S, from, to, n = 6) {
+  const st = rangeStats(S, from, to);
+  const g = {};
+  for (const tx of st.txs) {
+    if (tx.type !== 'expense' || cat(S, tx.categoryId)?.group === 'save') continue;
+    const name = storeName(tx) || catName(S, tx.categoryId);
+    const k = normalizeMerchant(name) || name;
+    const x = (g[k] ||= { name: U.cap(String(name)), sum: 0, count: 0, catId: tx.categoryId });
+    x.sum += txKzt(S, tx); x.count++;
+  }
+  return Object.values(g).sort((a, b) => b.sum - a.sum).slice(0, n);
+}
+// Обычные траты по категориям за такой же отрезок месяца (среднее прошлых 3 месяцев, с поправкой на прошедшие дни)
+export function usualByCat(S, ym) {
+  const avg = avgMonthly(S, 3);
+  if (!avg || avg.months < 1) return null;
+  const [y, m] = ym.split('-').map(Number);
+  const dim = U.daysInMonth(y, m);
+  const k = ym === U.curYm() ? (+U.today().slice(8)) / dim : 1;
+  const out = {};
+  for (const [c, v] of Object.entries(avg.byCat)) out[c] = v * k;
+  return { byCat: out, spending: avg.spending * k, k, months: avg.months };
 }

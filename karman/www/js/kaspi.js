@@ -46,12 +46,23 @@ const OPS = ['Покупки', 'Покупка', 'Пополнения', 'Поп
 // Строка выписки Kaspi Gold: «21.11.26 - 2 500,00 ₸ Покупка Magnum»
 const ROW = /^(\d{2}\.\d{2}\.\d{2,4})\s+([+\-−–])\s*([\d\s ]*\d[.,]\d{2})\s*₸?\s*(.*)$/;
 
+// Чья выписка: карта (Kaspi Gold) или депозит — по заголовку первых строк
+export function statementKind(lines) {
+  // смотрим только шапку — до первой строки с операцией (в операциях бывает «С Kaspi Gold»)
+  const first = lines.findIndex(l => ROW.test(l.replace(/\u00a0/g, ' ').trim()));
+  const head = lines.slice(0, first < 0 ? 40 : Math.min(first, 40)).join(' ').toLowerCase();
+  if (/(выписка|справка)[^.]{0,40}kaspi\s*gold/.test(head)) return 'card';
+  if (/(выписка|справка)[^.]{0,60}(депозит|вклад)|kaspi\s*депозит|номер депозита|депозит\s*№|сберегательн|накопительн/.test(head)) return 'deposit';
+  return 'card';
+}
+
 export function parseKaspiLines(lines) {
   const rows = [];
   let balance = null;
+  const kind = statementKind(lines);
   for (const raw of lines) {
     const line = raw.replace(/ /g, ' ').trim();
-    const b = line.match(/Доступно на\s*(\d{2}\.\d{2}\.\d{2,4})\s*([+\-−]?\s*[\d\s]*\d[.,]\d{2})/i);
+    const b = line.match(/(?:Доступно|Остаток|Баланс|Сумма (?:депозита|вклада)|Сумма на депозите)\s*(?:на)?\s*(\d{2}\.\d{2}\.\d{2,4})\s*:?\s*([+\-−]?\s*[\d\s]*\d[.,]\d{2})/i);
     if (b) balance = { date: toYmd(b[1]), amount: U.parseAmount(b[2]) };
     const m = line.match(ROW);
     if (!m) continue;
@@ -59,7 +70,7 @@ export function parseKaspiLines(lines) {
     const op = OPS.find(o => rest.toLowerCase().startsWith(o.toLowerCase())) || rest.split(' ')[0] || '';
     rows.push({ date: toYmd(m[1]), sign: m[2] === '+' ? 1 : -1, amount: U.parseAmount(m[3]), op, details: rest.slice(op.length).trim() });
   }
-  return { rows, balance };
+  return { rows, balance, kind };
 }
 
 // Превращаем строку выписки в операцию приложения
@@ -71,6 +82,21 @@ export function mapRow(S, r, accountId = 'kaspi') {
     merchant: d || r.op, note: '', op: r.op, created: Date.now(),
     hash: `${r.date}|${r.sign * Math.abs(r.amount)}|${F.normalizeMerchant(d)}`,
   };
+  const self = F.acc(S, accountId);
+  if (F.isDeposit(self)) {
+    // выписка самого депозита: проценты — доход, пополнение — с карты в копилку, снятие — из копилки на карту
+    const card = /наличн/i.test(low) && F.acc(S, 'cash') ? 'cash' : (F.acc(S, 'kaspi') ? 'kaspi' : S.accounts.find(a => !F.isDeposit(a) && !F.isFamily(a))?.id);
+    if (r.sign > 0 && /вознагражд|капитализ|начислен|процент|доход/i.test(low)) {
+      Object.assign(tx, { type: 'income', categoryId: 'interest', merchant: 'Проценты по депозиту', depositDir: 'interest' });
+    } else if (r.sign < 0 && /налог|комисси|штраф/i.test(low)) {
+      Object.assign(tx, { type: 'expense', categoryId: 'other_exp' });
+    } else if (r.sign > 0) {
+      Object.assign(tx, { type: 'transfer', categoryId: null, accountId: card, toAccountId: self.id, depositDir: 'in', merchant: 'В копилку' + (d ? ' · ' + d : '') });
+    } else {
+      Object.assign(tx, { type: 'transfer', categoryId: null, accountId: self.id, toAccountId: card, depositDir: 'out', merchant: 'Из копилки' + (d ? ' · ' + d : '') });
+    }
+    return tx;
+  }
   const deposit = /депозит|копилк/i.test(d + ' ' + r.op);
   const dep = deposit ? F.depositAcc(S) : null;
   if (dep && /вознагражд|начислен|процент/i.test(low) && r.sign > 0) {
@@ -108,8 +134,18 @@ export function mapRow(S, r, accountId = 'kaspi') {
 // Помечаем дубли: точное совпадение с уже импортированным или похожая ручная операция
 export function markDuplicates(S, txs) {
   const hashes = new Set(S.transactions.map(t => t.hash).filter(Boolean));
+  const pair = t => [t.accountId, t.toAccountId].sort().join('|');
+  const seen = [];
   for (const t of txs) {
     if (hashes.has(t.hash)) { t._dup = 'exact'; continue; }
+    if (t.type === 'transfer') {
+      // один и тот же перевод мог прийти из выписки карты, выписки депозита или уведомления
+      const same = x => x.type === 'transfer' && pair(x) === pair(t) && Math.abs((x.amount || 0) - t.amount) < 1 && Math.abs(U.daysBetween(x.date, t.date)) <= 1;
+      if (S.transactions.some(same) || seen.some(same)) { t._dup = 'exact'; continue; }
+      seen.push(t);
+      continue;
+    }
+    if (t.depositDir === 'interest' && S.transactions.some(x => x.categoryId === 'interest' && x.accountId === t.accountId && Math.abs(x.amount - t.amount) < 1 && Math.abs(U.daysBetween(x.date, t.date)) <= 1)) { t._dup = 'exact'; continue; }
     const near = S.transactions.find(x => x.source !== 'kaspi' && x.type === t.type && x.accountId === t.accountId && Math.abs(x.amount - t.amount) < 1 && Math.abs(U.daysBetween(x.date, t.date)) <= 1);
     if (near) t._dup = 'near';
   }

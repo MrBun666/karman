@@ -11,7 +11,7 @@ const APP = self.APP_NAME || 'Карман';
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = U.esc, money = U.money;
-const ui = { repKind: 'week', repDate: U.today(), txMonth: U.curYm(), calMonth: U.curYm(), calDay: U.today(), statsMonth: U.curYm(), txFilter: 'all', txSearch: '', chatBusy: false, debtExtra: null, priceQ: '', priceTab: 'receipts', peopleTab: 'they_owe' };
+const ui = { repKind: 'week', repDate: U.today(), txMonth: U.curYm(), calMonth: U.curYm(), calDay: U.today(), statsMonth: U.curYm(), txFilter: 'all', txSearch: '', chatBusy: false, debtExtra: null, priceQ: '', priceTab: 'receipts', peopleTab: 'they_owe', showSav: false };
 let swReg = null, updating = false, hiddenAt = 0, locked = false;
 
 // ============ Общие элементы ============
@@ -199,20 +199,21 @@ function vHome() {
   const needBackup = S.transactions.length > 10 && (!S.settings.lastBackup || U.daysBetween(S.settings.lastBackup, U.today()) > 14);
   const goals = S.goals.filter(g => !F.goalPlan(g).done).slice(0, 2);
   const today = F.rangeStats(S, U.today(), U.today());
+  const streak = today.spending < 0.5 && S.transactions.length ? F.noSpendStreak(S) : { current: 0 };
 
   const html = `
   <section class="hero">
     <div class="muted small">${hi}${S.settings.name ? ', ' + esc(S.settings.name) : ''} · ${U.fmtDateRel(U.today())}</div>
     <div class="big ${bal < 0 ? 'neg' : ''}">${money(bal)}</div>
     <div class="acc-list">${S.accounts.filter(a => !a.hidden && !F.isFamily(a) && !F.isDeposit(a)).map(a => `<button class="acc-chip" data-a="acc-edit" data-id="${a.id}"><span>${a.icon}</span><span class="grow">${esc(a.name)}</span><b>${F.fmtCur(F.accountBalance(S, a), F.accCur(a))}</b></button>`).join('')}
-    ${deps.length ? `<button class="acc-chip piggy" data-a="go" data-to="savings"><span>🐷</span><span class="grow">Копилка${depFc.perMonth >= 1 ? ` <span class="small muted">+${money(depFc.perMonth)}/мес</span>` : ''}</span><b>${money(depFc.now)}</b></button>` : ''}</div>
+    ${deps.length ? `<div class="acc-chip piggy"><span data-a="go" data-to="savings">🐷</span><span class="grow" data-a="go" data-to="savings">Копилка${depFc.perMonth >= 1 && ui.showSav ? ` <span class="small muted">+${money(depFc.perMonth)}/мес</span>` : ''}</span><b data-a="go" data-to="savings">${sv(depFc.now)}</b>${eyeBtn('mini')}</div>` : ''}</div>
   </section>
 
   <section class="card sts">
     <div class="row"><div class="grow"><div class="muted small">Можно тратить в день</div><div class="big2 ${sts.perDay < 0 ? 'neg' : 'pos'}">${money(sts.perDay)}</div></div>
     <div class="right small muted">до ${U.fmtDate(sts.until)}<br>${sts.days} ${U.plural(sts.days, 'день', 'дня', 'дней')}</div></div>
     <div class="small muted mt6">${money(sts.bal)} на счетах − ${money(sts.due)} платежей${sts.goals ? ` − ${money(sts.goals)} на цели` : ''}${sts.saved ? ' · копилку не считаю' : ''}</div>
-    <div class="row mt6 small"><span>Сегодня потрачено <b>${money(today.spending)}</b></span><a href="#reports" data-a="rep-open" data-k="day">Отчёт за день ›</a></div>
+    <div class="row mt6 small"><span>${today.spending >= 0.5 ? `Сегодня потрачено <b>${money(today.spending)}</b>` : `<span class="pos">🌱 Сегодня пока без трат</span>${streak.current >= 2 ? ` · 🔥 ${streak.current} ${U.plural(streak.current, 'день', 'дня', 'дней')} подряд` : ''}`}</span><a href="#reports" data-a="rep-open" data-k="day">Отчёт за день ›</a></div>
   </section>
   ${periodCard()}
   ${homeChallengeCard()}
@@ -451,18 +452,36 @@ function dayBarsSvg(r) {
   const mx = Math.max(1, ...vals);
   const y = v => H - pb - (v / mx) * (H - pb - top);
   const t = U.today();
+  const info = Object.fromEntries((r.ds?.days || []).map(x => [x.date, x]));
   const bars = days.map((d, i) => {
-    const v = vals[i], x = i * step + (step - bw) / 2;
+    const v = vals[i], x = i * step + (step - bw) / 2, cx = i * step + step / 2;
+    const di = info[d] || {};
     const lbl = r.p.kind === 'week' ? U.WD_SHORT[i] : ([1, 5, 10, 15, 20, 25, 30].includes(i + 1) ? String(i + 1) : '');
-    return `${v > 0 ? `<rect x="${x.toFixed(1)}" y="${y(v).toFixed(1)}" width="${bw.toFixed(1)}" height="${(H - pb - y(v)).toFixed(1)}" rx="3" class="s1 ${d === t ? 'today' : ''}" data-a="rep-open" data-k="day" data-d="${d}"><title>${U.fmtDate(d)}: ${money(v)}</title></rect>` : ''}
-      ${lbl ? `<text x="${(i * step + step / 2).toFixed(1)}" y="${H - 5}" text-anchor="middle" class="ax ${d === t ? 'now' : ''}">${lbl}</text>` : ''}`;
+    let mark = '';
+    if (v > 0) mark = `<rect x="${x.toFixed(1)}" y="${y(v).toFixed(1)}" width="${bw.toFixed(1)}" height="${Math.max(2, H - pb - y(v)).toFixed(1)}" rx="3" class="s1 ${d === t ? 'today' : ''}" data-a="rep-open" data-k="day" data-d="${d}"><title>${U.fmtDate(d)}: ${money(v)}</title></rect>`;
+    // день без трат — зелёная точка с галочкой на линии (его тоже можно открыть)
+    else if (di.zero) mark = `<g class="zero ${d === t ? 'now' : ''}" data-a="rep-open" data-k="day" data-d="${d}"><rect x="${(cx - step / 2).toFixed(1)}" y="${top}" width="${step.toFixed(1)}" height="${H - pb - top}" class="hit"/><circle cx="${cx.toFixed(1)}" cy="${H - pb - 7}" r="${Math.min(6, Math.max(3.5, bw / 2))}"/>${bw >= 9 ? `<text x="${cx.toFixed(1)}" y="${H - pb - 4.5}" text-anchor="middle">✓</text>` : ''}<title>${U.fmtDate(d)}: ${d === t ? 'пока без трат' : 'день без трат'}</title></g>`;
+    else if (di.before) mark = `<line x1="${(cx - 3).toFixed(1)}" x2="${(cx + 3).toFixed(1)}" y1="${H - pb - 3}" y2="${H - pb - 3}" class="nodata"><title>${U.fmtDate(d)}: учёт ещё не вёлся</title></line>`;
+    return `${mark}${lbl ? `<text x="${cx.toFixed(1)}" y="${H - 5}" text-anchor="middle" class="ax ${d === t ? 'now' : ''}">${lbl}</text>` : ''}`;
   }).join('');
   const avg = r.avgDay;
   const ay = y(avg);
-  return `<svg viewBox="0 0 ${W} ${H}" class="chart" role="img" aria-label="Траты по дням">
+  return `<svg viewBox="0 0 ${W} ${H}" class="chart" role="img" aria-label="Траты по дням, зелёные точки — дни без трат">
     <line x1="0" x2="${W}" y1="${H - pb}" y2="${H - pb}" class="base"/>${bars}
     ${avg > 0 ? `<line x1="0" x2="${W}" y1="${ay.toFixed(1)}" y2="${ay.toFixed(1)}" class="avgline"/><text x="${W - 2}" y="${(ay - 4).toFixed(1)}" text-anchor="end" class="ax">среднее ${kfmt(avg)}</text>` : ''}
   </svg>`;
+}
+
+// День без трат: поздравление и серия
+function noSpendBanner(d, st) {
+  if (st.spending >= 0.5) return '';
+  const start = F.trackingStart(S), t = U.today();
+  if (d < start || d > t) return '';
+  const sk = F.noSpendStreak(S);
+  const inStreak = d >= U.addDays(t, -(sk.current - (sk.todayClean ? 1 : 0))) && sk.current >= 2;
+  return `<div class="card nospend"><div class="ns-ic">${d === t ? '🌱' : '🎉'}</div><div class="grow"><b>${d === t ? 'Сегодня пока без трат' : 'День без трат!'}</b>
+    <div class="small">${d === t ? 'Если так и останется — запишу в дни без трат.' : 'Ни одной покупки — деньги остались в кармане.'}${inStreak ? ` Серия: <b>${sk.current} ${U.plural(sk.current, 'день', 'дня', 'дней')} подряд</b>.` : ''}</div>
+    ${st.income ? `<div class="small muted">Пришло: ${money(st.income)}</div>` : ''}</div></div>`;
 }
 
 function vReports() {
@@ -472,7 +491,7 @@ function vReports() {
   const canNext = p.next <= U.today();
   const prevName = { day: 'Вчера', week: 'Прошлая неделя', month: 'Прошлый месяц' }[p.kind];
   const toName = { day: 'ко вчерашнему дню', week: 'к прошлой неделе', month: 'к прошлому месяцу' }[p.kind];
-  const showChange = r.change != null && !(r.current && p.kind !== 'day');
+  const showChange = r.change != null && !(r.current && p.kind !== 'day') && !(p.kind === 'day' && st.spending < 0.5);
   const cats = Object.entries(st.byCat).sort((a, b) => b[1] - a[1]);
   const maxC = cats[0]?.[1] || 1;
   const accs = Object.entries(st.byAcc).sort((a, b) => b[1] - a[1]);
@@ -481,16 +500,20 @@ function vReports() {
     <div class="seg rep-seg">${kinds.map(([k, l]) => `<button class="${ui.repKind === k ? 'on' : ''}" data-a="rep-kind" data-k="${k}">${l}</button>`).join('')}</div>
     <div class="mswitch"><button data-a="rep-nav" data-d="-1" aria-label="Назад">‹</button><b>${esc(p.label)}</b><button data-a="rep-nav" data-d="1" ${canNext ? '' : 'disabled'} aria-label="Вперёд">›</button></div>
 
+    ${p.kind === 'day' ? noSpendBanner(p.from, st) : ''}
     <div class="card">
       <div class="muted small">Потрачено</div>
       <div class="big2">${money(st.spending)}</div>
       <div class="small mt6">${showChange ? `<span class="${r.change > 0 ? 'neg' : 'pos'}">${r.change > 0 ? '▲' : '▼'} ${Math.abs(r.change)}%</span> ${toName} (${money(prev.spending)})` : prev.spending ? `<span class="muted">${prevName}: ${money(prev.spending)}</span>` : ''}</div>
       <div class="trio mt12"><div><span class="muted small">Доход</span><b class="pos">${money(st.income)}</b></div><div><span class="muted small">Отложено</span><b>${money(st.savings)}</b></div>
         <div><span class="muted small">${p.kind === 'day' ? 'Операций' : 'В среднем/день'}</span><b>${p.kind === 'day' ? st.txs.length : money(r.avgDay)}</b></div></div>
+      ${p.kind !== 'day' && r.ds.zeroDays ? '<div class="small muted mt6">Среднее в день считается по всем дням, включая дни без трат.</div>' : ''}
       ${lim ? `<div class="limit mt12"><div class="row small"><span>Лимит на сегодня <b>${money(lim.limit)}</b></span><span class="${lim.left < 0 ? 'neg' : 'pos'}">${lim.left < 0 ? 'перерасход ' + money(-lim.left) : 'осталось ' + money(lim.left)}</span></div>${bar(lim.limit > 0 ? lim.spent / lim.limit : 1, lim.left < 0 ? 'over' : 'accent')}</div>` : ''}
     </div>
 
-    ${p.kind !== 'day' && st.spending > 0 ? `<div class="card"><div class="card-h"><h2>Траты по дням</h2><span class="small muted">нажми на столбик</span></div>${dayBarsSvg(r)}</div>` : ''}
+    ${p.kind !== 'day' && r.ds.days.some(x => x.tracked) ? `<div class="card"><div class="card-h"><h2>Траты по дням</h2><span class="small muted">нажми на день</span></div>${dayBarsSvg(r)}
+      <div class="trio mt6 small"><div><span class="muted">Без трат</span><b class="pos">${r.ds.zeroDays} ${U.plural(r.ds.zeroDays, 'день', 'дня', 'дней')}</b></div><div><span class="muted">С тратами</span><b>${r.ds.activeDays}</b></div><div><span class="muted">В день, когда тратил</span><b>${money(r.ds.avgActive)}</b></div></div>
+      <div class="legend small mt6"><span><i class="sw s1"></i>траты</span><span><i class="sw zero"></i>день без трат</span>${r.ds.days.some(x => x.before) ? '<span><i class="sw nodata"></i>до начала учёта</span>' : ''}</div></div>` : ''}
 
     <div class="card"><div class="card-h"><h2>Выводы</h2></div><ul class="insights">${r.insights.map(x => `<li>${esc(x)}</li>`).join('')}</ul></div>
 
@@ -499,7 +522,7 @@ function vReports() {
       return `<div class="cb2" data-a="rep-cat" data-id="${c}"><div class="row"><span>${F.cat(S, c)?.icon || '•'} ${esc(F.catName(S, c))}</span><span><b>${money(v)}</b> <span class="muted small">${Math.round(v / (st.spending || 1) * 100)}%</span></span></div>${bar(v / maxC, 'series')}${!r.current || p.kind === 'day' ? `<div class="small muted">${prevName.toLowerCase()}: ${pv ? money(pv) : 'не было'}</div>` : ''}</div>`;
     }).join('')}</div>` : ''}
 
-    ${p.kind === 'day' ? `<div class="card list">${st.txs.length ? [...st.txs].sort((a, b) => (b.created || 0) - (a.created || 0)).map(txRow).join('') : '<div class="empty">В этот день операций нет</div>'}</div>`
+    ${p.kind === 'day' ? (st.txs.length ? `<div class="card list">${[...st.txs].sort((a, b) => (b.created || 0) - (a.created || 0)).map(txRow).join('')}</div>` : '')
       : st.top.length ? `<div class="card list"><div class="card-h list-h"><h2>Крупные траты</h2></div>${st.top.map(txRow).join('')}</div>` : ''}
 
     ${accs.length > 1 ? `<div class="card"><div class="card-h"><h2>Откуда тратил</h2></div>${accs.map(([a, v]) => `<div class="cb2"><div class="row"><span>${F.acc(S, a)?.icon || ''} ${esc(F.acc(S, a)?.name || a)}</span><b>${money(v)}</b></div>${bar(v / (st.spending || 1), 'series')}</div>`).join('')}</div>` : ''}
@@ -576,9 +599,15 @@ function vStats() {
   const gTot = g.need + g.want + g.save || 1;
   // 6 месяцев
   const nw = F.netWorth(S);
-  const months = []; for (let i = 5; i >= 0; i--) months.push(F.monthStats(S, U.addMonthsYm(ym, -i)));
+  const startYm = F.trackingStart(S).slice(0, 7);
+  // полгода — только месяцы, когда уже шёл учёт (пустые месяцы до установки не рисуем)
+  const months = []; for (let i = 5; i >= 0; i--) { const m = U.addMonthsYm(ym, -i); if (m >= startYm) months.push(F.monthStats(S, m)); }
+  const ds = F.dayStats(S, ym + '-01', U.dayInYm(ym, 31));
+  const usual = F.usualByCat(S, ym);
+  const isCur = ym === U.curYm();
+  const forecast = isCur && ds.trackedDays >= 5 && ds.st.spending > 0 ? ds.avgDay * ds.days.filter(x => !x.before).length : null;
   const mx = Math.max(1, ...months.map(m => Math.max(m.income, m.spending)));
-  const W = 320, H = 150, pb = 22, bw = 16, step = W / 6;
+  const W = 320, H = 150, pb = 22, bw = 16, step = W / Math.max(months.length, 1);
   const bars = months.map((m, i) => {
     const x = i * step + step / 2;
     const hi = (m.income / mx) * (H - pb - 8), hs = (m.spending / mx) * (H - pb - 8);
@@ -591,19 +620,23 @@ function vStats() {
     ${monthSwitch('statsMonth')}
     ${budgetCardHtml(ym)}
     <div class="card"><div class="card-h"><h2>Чистый капитал</h2><span class="small muted">на сегодня</span></div>
-      <div class="big2 ${nw.total < 0 ? 'neg' : ''}">${money(nw.total)}</div>
+      <div class="row"><div class="big2 grow ${nw.total < 0 && ui.showSav ? 'neg' : ''}">${nw.deposits ? sv(nw.total) : money(nw.total)}</div>${nw.deposits ? eyeBtn() : ''}</div>
       <div class="small muted mt6">Всё, что у тебя есть, минус все долги.</div>
       <div class="row li small"><span>💳 Карты и наличные</span><b>${money(nw.spend)}</b></div>
-      ${nw.deposits ? `<div class="row li small" data-a="go" data-to="savings"><span>🐷 Копилка и депозиты</span><b>${money(nw.deposits)}</b></div>` : ''}
+      ${nw.deposits ? `<div class="row li small" data-a="go" data-to="savings"><span>🐷 Копилка и депозиты</span><b>${sv(nw.deposits)}</b></div>` : ''}
       ${nw.owedToMe ? `<div class="row li small"><span>🤝 Тебе должны</span><b class="pos">+${money(nw.owedToMe)}</b></div>` : ''}
       ${nw.iOwe ? `<div class="row li small"><span>🫴 Ты должен людям</span><b class="neg">−${money(nw.iOwe)}</b></div>` : ''}
       ${nw.loans ? `<div class="row li small"><span>🏦 Кредиты</span><b class="neg">−${money(nw.loans)}</b></div>` : ''}
     </div>
     <div class="card"><div class="trio"><div><span class="muted small">Доход</span><b class="pos">${money(st.income)}</b></div><div><span class="muted small">Расход</span><b>${money(st.spending)}</b></div><div><span class="muted small">Отложено</span><b>${money(st.savings)}</b></div></div>
-    ${st.income ? `<div class="small muted mt6">Остаток месяца: <b class="${st.income - st.spending - st.savings < 0 ? 'neg' : 'pos'}">${money(st.income - st.spending - st.savings)}</b> · норма сбережений ${Math.round(st.savings / st.income * 100)}%</div>` : ''}</div>
+    ${st.income ? `<div class="small muted mt6">Остаток месяца: <b class="${st.income - st.spending - st.savings < 0 ? 'neg' : 'pos'}">${money(st.income - st.spending - st.savings)}</b> · норма сбережений ${Math.round(Math.max(0, st.savings) / st.income * 100)}%</div>` : ''}
+    ${forecast ? `<div class="small mt6">Прогноз расходов на месяц: <b>${money(forecast)}</b>${usual?.months ? ` <span class="muted">· обычно ${money(usual.spending / usual.k)}</span>` : ''}</div>` : ''}</div>
+
+    ${monthRhythmHtml(ym, ds)}
 
     <div class="card"><div class="card-h"><h2>Куда ушли деньги</h2></div>
-      ${cats.length ? cats.map(([c, v]) => `<div class="cb2" data-a="cat-tx" data-id="${c}"><div class="row"><span>${F.cat(S, c)?.icon || '•'} ${esc(F.catName(S, c))}</span><span><b>${money(v)}</b> <span class="muted small">${Math.round(v / tot * 100)}%</span></span></div>${bar(v / maxC, 'series')}</div>`).join('') : '<p class="muted small">Нет расходов за этот месяц.</p>'}
+      ${cats.length ? cats.map(([c, v]) => `<div class="cb2" data-a="cat-tx" data-id="${c}"><div class="row"><span>${F.cat(S, c)?.icon || '•'} ${esc(F.catName(S, c))}</span><span><b>${money(v)}</b> <span class="muted small">${Math.round(v / tot * 100)}%</span></span></div>${bar(v / maxC, 'series')}${usualLine(usual, c, v)}</div>`).join('') : '<p class="muted small">Нет расходов за этот месяц.</p>'}
+      ${usual ? `<p class="small muted">«Обычно» — среднее за ${usual.months} ${U.plural(usual.months, 'прошлый месяц', 'прошлых месяца', 'прошлых месяцев')}${isCur ? ' на это же число' : ''}.</p>` : ''}
     </div>
 
     <div class="card"><div class="card-h"><h2>Правило 50/30/20</h2></div>
@@ -616,15 +649,69 @@ function vStats() {
       <p class="small muted">${base ? 'Проценты — от дохода месяца.' : 'Дохода за месяц нет — проценты от всех трат.'} Группу категории можно поменять в настройках.</p>
     </div>
 
-    <div class="card"><div class="card-h"><h2>Полгода</h2><div class="legend small"><span><i class="sw s1"></i>доход</span><span><i class="sw s2"></i>расход</span></div></div>
+    <div class="card"><div class="card-h"><h2>${months.length >= 6 ? 'Полгода' : 'По месяцам'}</h2><div class="legend small"><span><i class="sw s1"></i>доход</span><span><i class="sw s2"></i>расход</span></div></div>
       <svg viewBox="0 0 ${W} ${H}" class="chart" role="img" aria-label="Доходы и расходы за 6 месяцев"><line x1="0" x2="${W}" y1="${H - pb}" y2="${H - pb}" class="base"/>${bars}</svg>
       <table class="tbl small"><thead><tr><th>Месяц</th><th>Доход</th><th>Расход</th><th>Итог</th></tr></thead><tbody>${months.map(m => `<tr><td>${U.fmtMonthShort(m.ym)}</td><td>${U.num(m.income)}</td><td>${U.num(m.spending)}</td><td class="${m.income - m.spending < 0 ? 'neg' : ''}">${U.num(m.income - m.spending)}</td></tr>`).join('')}</tbody></table>
     </div>
+
+    ${weekdayHtml()}
+    ${merchantsHtml(ym)}
 
     ${recurring.length ? `<div class="card"><div class="card-h"><h2>Регулярные траты</h2></div>${recurring.map(r => `<div class="row li"><span>${F.cat(S, r.categoryId)?.icon || '🔁'} ${esc(r.title)}</span><span>${money(r.amount)}/мес <button class="btn-mini" data-a="sugg-add" data-key="${esc(r.key)}">В календарь</button></span></div>`).join('')}<p class="small muted">Это ${money(U.sum(recurring, r => r.amount) * 12)} в год.</p></div>` : ''}
 
     <div class="card"><div class="card-h"><h2>Советы</h2></div>${F.tips(S).map(tipHtml).join('')}</div>`;
   return { html };
+}
+
+function usualLine(usual, c, v) {
+  if (!usual) return '';
+  const u = usual.byCat[c] || 0;
+  if (u < 500 && v < 500) return '';
+  if (!u) return '<div class="small muted">раньше трат не было</div>';
+  const d = Math.round((v / u - 1) * 100);
+  if (Math.abs(d) < 10) return `<div class="small muted">как обычно (${money(u)})</div>`;
+  return `<div class="small ${d > 0 ? 'neg' : 'pos'}">${d > 0 ? '▲' : '▼'} ${Math.abs(d)}% ${d > 0 ? 'больше' : 'меньше'} обычного <span class="muted">(${money(u)})</span></div>`;
+}
+// Календарь месяца: каждый день — сколько потрачено, дни без трат зелёные
+function monthRhythmHtml(ym, ds) {
+  const tracked = ds.days.filter(x => x.tracked);
+  if (!tracked.length) return '';
+  const sk = F.noSpendStreak(S);
+  const mx = Math.max(1, ...ds.days.map(x => x.spent));
+  const lvl = v => v < 0.5 ? 0 : v < mx * 0.15 ? 1 : v < mx * 0.35 ? 2 : v < mx * 0.65 ? 3 : 4;
+  const lead = (U.parseYmd(ym + '-01').getDay() + 6) % 7;
+  const cells = [...Array(lead).fill('<i></i>'), ...ds.days.map(x => {
+    const n = +x.date.slice(8);
+    const cls = x.future ? 'fut' : x.before ? 'nod' : x.zero ? (x.today ? 'zero now' : 'zero') : 'h' + lvl(x.spent);
+    const tip = x.future ? '' : x.before ? 'учёт ещё не вёлся' : x.zero ? (x.today ? 'пока без трат' : 'без трат') : money(x.spent);
+    return `<button class="hm ${cls} ${x.today ? 'today' : ''}" ${x.future || x.before ? 'disabled' : `data-a="rep-open" data-k="day" data-d="${x.date}"`} title="${U.fmtDate(x.date)}: ${tip}"><span>${n}</span>${x.zero && !x.today ? '<em>✓</em>' : ''}</button>`;
+  })].join('');
+  return `<div class="card"><div class="card-h"><h2>Ритм месяца</h2><span class="small muted">нажми на день</span></div>
+    <div class="hm-wd">${U.WD_SHORT.map(w => `<span>${w}</span>`).join('')}</div>
+    <div class="hm-grid">${cells}</div>
+    <div class="legend small mt6"><span><i class="sw zero"></i>без трат</span><span><i class="sw h1"></i><i class="sw h2"></i><i class="sw h3"></i><i class="sw h4"></i>меньше → больше</span></div>
+    <div class="trio mt12"><div><span class="muted small">Дней без трат</span><b class="pos">${ds.zeroDays} <span class="small muted">из ${ds.trackedDays}</span></b></div>
+      <div><span class="muted small">В среднем в день</span><b>${money(ds.avgDay)}</b></div>
+      <div><span class="muted small">Когда тратил</span><b>${money(ds.avgActive)}</b></div></div>
+    <div class="small mt6">${sk.current >= 1 ? `🔥 Серия без трат: <b>${sk.current} ${U.plural(sk.current, 'день', 'дня', 'дней')}</b>${sk.todayClean ? ' (с учётом сегодня)' : ''} · ` : ''}лучшая серия: <b>${sk.best} ${U.plural(sk.best, 'день', 'дня', 'дней')}</b></div>
+    ${ds.start > ym + '-01' && ds.start <= U.dayInYm(ym, 31) ? `<div class="small muted mt6">Учёт начат ${U.fmtDate(ds.start)} — дни до этого не считаются.</div>` : ''}</div>`;
+}
+// Средние траты по дням недели
+function weekdayHtml() {
+  const w = F.weekdayPattern(S, 90);
+  if (w.days < 14) return '';
+  const mx = Math.max(1, ...w.avg);
+  const top = w.avg.indexOf(Math.max(...w.avg)), low = w.avg.indexOf(Math.min(...w.avg));
+  const names = ['понедельникам', 'вторникам', 'средам', 'четвергам', 'пятницам', 'субботам', 'воскресеньям'];
+  return `<div class="card"><div class="card-h"><h2>По дням недели</h2><span class="small muted">среднее за ${w.days} дн.</span></div>
+    <div class="wdbars">${w.avg.map((v, i) => `<div class="wd ${i === top ? 'top' : ''}"><b>${kfmt(v)}</b><i style="height:${Math.round(v / mx * 70) + 2}px"></i><span>${U.WD_SHORT[i]}</span></div>`).join('')}</div>
+    <p class="small muted mt6">Больше всего тратишь по ${names[top]} (${money(w.avg[top])}), меньше всего — по ${names[low]} (${money(w.avg[low])}). Дни без трат тоже входят в среднее.</p></div>`;
+}
+// Где чаще всего тратишь за месяц
+function merchantsHtml(ym) {
+  const list = F.topMerchants(S, ym + '-01', U.dayInYm(ym, 31), 6);
+  if (list.length < 2) return '';
+  return `<div class="card"><div class="card-h"><h2>Где тратишь больше всего</h2></div>${list.map(x => `<div class="row li"><span>${F.cat(S, x.catId)?.icon || '•'} ${esc(x.name)} <span class="small muted">· ${x.count} ${U.plural(x.count, 'раз', 'раза', 'раз')}${x.count > 1 ? `, в среднем ${money(x.sum / x.count)}` : ''}</span></span><b>${money(x.sum)}</b></div>`).join('')}</div>`;
 }
 
 // ----- Чеки и цены -----
@@ -838,7 +925,10 @@ function vImport() {
     <div class="card"><h2>📄 Выписка Kaspi (PDF)</h2>
       <p class="small muted">В приложении Kaspi: <b>Мой Банк → Kaspi Gold → Выписка</b>, выбери период и нажми «Отправить». Сохрани файл или сразу выбери «${esc(APP)}» в списке «Поделиться» (Android).</p>
       <button class="btn primary block" data-a="import-pdf">Выбрать PDF</button>
-      <p class="small muted mt6">Повторный импорт той же выписки не создаст дублей.</p></div>
+      <p class="small muted mt6">Импортируются все операции: покупки, переводы, пополнения, снятия. Повторный импорт той же выписки не создаст дублей.</p></div>
+    <div class="card"><h2>🐷 Выписка депозита (PDF)</h2>
+      <p class="small muted">В Kaspi: <b>Мой Банк → Kaspi Депозит → Выписка</b>. Пополнения запишутся переводом в копилку, вознаграждение — доходом «Проценты». Если тот же перевод уже есть из выписки Kaspi Gold или уведомления, второй раз он не добавится.</p>
+      <button class="btn block" data-a="import-pdf">Выбрать PDF депозита</button></div>
     <div class="card"><h2>🧾 Чек из магазина</h2>
       <p class="small muted">Сфотографируй чек целиком — ИИ прочитает товары и цены и разложит по категориям. Если покупка уже есть из Kaspi, чек прикрепится к ней.</p>
       <div class="row gap"><button class="btn primary grow" data-a="receipt-qr">🔳 По QR-коду</button><button class="btn grow" data-a="receipt">📷 По фото</button></div>
@@ -875,7 +965,8 @@ function vSettings() {
     </form>
 
     <div class="card"><div class="card-h"><h2>Счета</h2><button class="btn small" data-a="acc-add">+ Счёт</button></div>
-      ${S.accounts.filter(a => !F.isFamily(a)).map(a => `<div class="row li" data-a="acc-edit" data-id="${a.id}"><span>${a.icon} ${esc(a.name)}${F.isDeposit(a) ? ` <span class="muted small">· копилка${a.rate ? ' ' + a.rate + '%' : ''}</span>` : ''}${a.hidden ? ' <span class="muted small">(скрыт)</span>' : ''}</span><b>${F.fmtCur(F.accountBalance(S, a), F.accCur(a))}</b></div>`).join('')}
+      ${S.accounts.filter(a => !F.isFamily(a)).map(a => `<div class="row li" data-a="acc-edit" data-id="${a.id}"><span>${a.icon} ${esc(a.name)}${F.isDeposit(a) ? ` <span class="muted small">· копилка${a.rate ? ' ' + a.rate + '%' : ''}</span>` : ''}${a.hidden ? ' <span class="muted small">(скрыт)</span>' : ''}</span><b>${F.isDeposit(a) && !ui.showSav ? '•••• ₸' : F.fmtCur(F.accountBalance(S, a), F.accCur(a))}</b></div>`).join('')}
+      ${S.accounts.some(F.isDeposit) ? `<div class="right">${eyeBtn()}</div>` : ''}
       ${ratesLine()}
       <p class="small muted">Нажми на счёт, чтобы указать точный остаток, если он разошёлся с банком.</p></div>
 
@@ -891,6 +982,7 @@ function vSettings() {
 
     ${driveCardHtml()}
     <div class="card"><h2>Данные</h2>
+      <div class="row li"><span>📅 Учёт веду с <b>${U.fmtDate(F.trackingStart(S))}</b></span><button class="btn-mini" data-a="start-date">Изменить</button></div>
       <div class="row gap"><button class="btn grow" data-a="backup-export">💾 Сохранить копию</button><button class="btn grow" data-a="backup-import">📂 Восстановить</button></div>
       <button class="btn block" data-a="csv-export">📊 Выгрузить операции в Excel (CSV)</button>
       <p class="small muted">Операций: ${S.transactions.length} · платежей в календаре: ${S.events.length}${st.lastBackup ? ` · копия от ${U.fmtDate(st.lastBackup)}` : ''}</p>
@@ -937,6 +1029,21 @@ function readModel(f) {
 }
 
 // ============ Копилка и депозиты ============
+// Накопления скрыты при каждом открытии приложения — показываются по кнопке 👁
+const sv = (n, o) => ui.showSav ? money(n, o) : '•••• ₸';
+const eyeBtn = (cls = '') => `<button class="eye ${cls}" data-a="sav-toggle" aria-label="${ui.showSav ? 'Скрыть накопления' : 'Показать накопления'}">${ui.showSav ? '🙈 Скрыть' : '👁 Показать'}</button>`;
+// Когда появляется копилка: старые «На депозит» (трата «Накопления») и «С депозита» становятся переводами
+function linkDepositHistory(dep) {
+  let n = 0;
+  for (const t of S.transactions) {
+    const a = F.acc(S, t.accountId);
+    if (!a || F.isDeposit(a) || F.isFamily(a) || t.type === 'transfer') continue;
+    if (!/депозит|копилк/i.test(`${t.merchant || ''} ${t.note || ''} ${t.op || ''}`)) continue;
+    if (t.type === 'expense' && t.categoryId === 'savings') { Object.assign(t, { type: 'transfer', toAccountId: dep.id, categoryId: null }); n++; }
+    else if (t.type === 'income' && t.categoryId === 'own_in') { Object.assign(t, { type: 'transfer', toAccountId: t.accountId, accountId: dep.id, categoryId: null }); n++; }
+  }
+  return n;
+}
 const spendAcc = () => (S.accounts.find(a => a.id === 'kaspi' && !a.hidden) || S.accounts.find(a => !a.hidden && !F.isDeposit(a) && !F.isFamily(a)))?.id;
 function vSavings() {
   const deps = F.depositAccounts(S);
@@ -946,10 +1053,11 @@ function vSavings() {
   const goalsSaved = U.sum(S.goals, g => g.saved || 0);
   const net = st.depIn - st.depOut;
   const html = `
-    <div class="card piggy-hero"><div class="muted small">В копилке</div><div class="big">${money(fc.now)}</div>
-      ${fc.perMonth >= 1 ? `<div class="pos">+${money(fc.perMonth)} в месяц процентами</div>` : deps.length ? '<div class="small muted">Укажи ставку у депозита — посчитаю проценты</div>' : ''}
-      <div class="small muted mt6">В этом месяце ${net >= 0 ? 'отложено' : 'забрано'} <b>${money(Math.abs(net))}</b>${st.incByCat.interest ? ` · проценты пришли ${money(st.incByCat.interest)}` : ''}</div></div>
-    ${deps.length ? `<div class="card list">${deps.map(a => { const b = F.accKzt(S, a); return `<div class="dep"><div class="tx" data-a="acc-edit" data-id="${a.id}"><div class="ic">${a.icon}</div><div class="grow min0"><div class="t1">${esc(a.name)}</div><div class="sub">${a.rate ? `${a.rate}% годовых · +${money(b * a.rate / 1200)}/мес` : 'ставка не указана — нажми, чтобы указать'}${F.accCur(a) !== 'KZT' ? ' · ' + F.fmtCur(F.accountBalance(S, a), F.accCur(a)) : ''}</div></div><div class="amt">${money(b)}</div></div>
+    <div class="card piggy-hero"><div class="row"><div class="muted small grow">В копилке</div>${eyeBtn()}</div><div class="big">${sv(fc.now)}</div>
+      ${fc.perMonth >= 1 ? `<div class="pos">+${sv(fc.perMonth)} в месяц процентами</div>` : deps.length ? '<div class="small muted">Укажи ставку у депозита — посчитаю проценты</div>' : ''}
+      <div class="small muted mt6">В этом месяце ${net >= 0 ? 'отложено' : 'забрано'} <b>${sv(Math.abs(net))}</b>${st.incByCat.interest ? ` · проценты пришли ${sv(st.incByCat.interest)}` : ''}</div>
+      <button class="btn small mt6" data-a="dep-import">📄 Загрузить выписку депозита</button></div>
+    ${deps.length ? `<div class="card list">${deps.map(a => { const b = F.accKzt(S, a); return `<div class="dep"><div class="tx" data-a="acc-edit" data-id="${a.id}"><div class="ic">${a.icon}</div><div class="grow min0"><div class="t1">${esc(a.name)}</div><div class="sub">${a.rate ? `${a.rate}% годовых · +${sv(b * a.rate / 1200)}/мес` : 'ставка не указана — нажми, чтобы указать'}${F.accCur(a) !== 'KZT' && ui.showSav ? ' · ' + F.fmtCur(F.accountBalance(S, a), F.accCur(a)) : ''}</div></div><div class="amt">${sv(b)}</div></div>
       <div class="row gap"><button class="btn small grow" data-a="dep-move" data-id="${a.id}" data-dir="in">＋ Пополнить</button><button class="btn ghost small grow" data-a="dep-move" data-id="${a.id}" data-dir="out">Снять</button></div></div>`; }).join('')}</div>
       <button class="btn ghost block" data-a="dep-add">+ Ещё копилка или депозит</button>`
     : `<div class="card"><h2>Добавь свой депозит</h2><p class="small">Kaspi Депозит, депозит в другом банке, конверт с наличными — всё, что откладываешь. Тогда:</p>
@@ -964,7 +1072,7 @@ function vSavings() {
       ${ru.step ? `<div class="row mt12"><div class="grow"><div class="big2">${money(ru.total)}</div><div class="small muted">накопилось с ${ru.count} ${U.plural(ru.count, 'траты', 'трат', 'трат')}</div></div>${ru.total >= 1 ? '<button class="btn primary small" data-a="roundup-done">Перевёл в копилку</button>' : ''}</div>
         ${ru.total >= 1 ? '<p class="small muted">Переведи эту сумму в Kaspi на депозит, потом нажми кнопку — запишу перевод.</p>' : ''}` : ''}
     </div>
-    ${goalsSaved ? `<div class="card" data-a="go" data-to="goals"><div class="row"><span>🎯 Отложено на цели</span><b>${money(goalsSaved)}</b></div><div class="small muted">Цели — это план, а деньги лежат на счетах и в копилке.</div></div>` : ''}
+    ${goalsSaved ? `<div class="card" data-a="go" data-to="goals"><div class="row"><span>🎯 Отложено на цели</span><b>${sv(goalsSaved)}</b></div><div class="small muted">Цели — это план, а деньги лежат на счетах и в копилке.</div></div>` : ''}
     <div class="card"><h2>Почему депозит, а не карта</h2><ul class="small">
       <li>Проценты начисляются на проценты (капитализация): чем дольше лежат деньги, тем быстрее растут.</li>
       <li>Деньги на депозите не «под рукой» — меньше соблазна потратить.</li>
@@ -978,10 +1086,10 @@ function vSavings() {
   };
 }
 function forecastHtml(fc) {
-  return `<div class="big2 pos">${money(fc.total)}</div>
-    <div class="row li small"><span>Сейчас</span><b>${money(fc.now)}</b></div>
+  return `<div class="big2 pos">${sv(fc.total)}</div>
+    <div class="row li small"><span>Сейчас</span><b>${sv(fc.now)}</b></div>
     <div class="row li small"><span>Пополнишь за год</span><b>+${money(fc.added)}</b></div>
-    <div class="row li small"><span>Проценты за год</span><b class="pos">+${money(fc.interest)}</b></div>`;
+    <div class="row li small"><span>Проценты за год</span><b class="pos">+${sv(fc.interest)}</b></div>`;
 }
 
 // ============ Подписки ============
@@ -2010,7 +2118,8 @@ function openAccForm(a = null, preset = {}) {
         const rt = U.parseAmount(fv(f, 'rate'));
         if (obj.kind === 'deposit' && rt > 0) obj.rate = rt; else delete obj.rate;
         if (isNew || Math.abs(nb - bal) >= 0.01) F.setBalance(S, obj.id, nb);
-        close(); commit('Сохранено');
+        const linked = obj.kind === 'deposit' && (isNew || a.kind !== 'deposit') && !F.depositAccounts(S).some(d => d.id !== obj.id) ? linkDepositHistory(obj) : 0;
+        close(); commit(linked ? `Сохранено. Переводов на депозит из истории: ${linked} — теперь это накопления` : 'Сохранено');
         if (obj.currency !== 'KZT' && !obj.fx) updateRates();
       };
     },
@@ -2061,26 +2170,51 @@ async function importKaspiPdf(file) {
     try { parsed = await AI.readStatementPdf(S, file); } catch (e) { l2.close(); toast(e.message); return; }
     l2.close();
   }
-  const txs = parsed.rows.filter(r => r.amount > 0 && validDate(r.date)).map(r => K.mapRow(S, r, 'kaspi'));
+  // выписка депозита — операции идут на счёт-копилку (если её нет, создадим)
+  let accId = 'kaspi';
+  if (parsed.kind === 'deposit') {
+    let dep = F.depositAcc(S);
+    if (!dep) {
+      if (!(await ask('Это выписка депозита', 'Создать в приложении копилку «Kaspi Депозит»? Пополнения будут считаться накоплениями, проценты — доходом.', 'Создать'))) return;
+      dep = { id: U.uid(), name: 'Kaspi Депозит', icon: '🐷', kind: 'deposit', anchor: { amount: 0, date: '2000-01-01', ts: 0 } };
+      S.accounts.push(dep);
+      linkDepositHistory(dep);
+    } else if (F.depositAccounts(S).length > 1) {
+      dep = await pickAccount('Какой это депозит?', F.depositAccounts(S)) || dep;
+    }
+    accId = dep.id;
+  }
+  const txs = parsed.rows.filter(r => r.amount > 0 && validDate(r.date)).map(r => K.mapRow(S, r, accId));
   if (!txs.length) { toast('Операций не найдено'); return; }
-  openImportPreview(txs, parsed.balance);
+  openImportPreview(txs, parsed.balance, accId);
+}
+function pickAccount(title, list) {
+  return new Promise(res => {
+    let done = false;
+    const close = sheet(`<div class="menu">${list.map(a => `<button data-id="${a.id}"><i>${a.icon}</i>${esc(a.name)}</button>`).join('')}</div>`, {
+      title, onMount(r, c) { $$('[data-id]', r).forEach(b => b.onclick = () => { done = true; c(); res(F.acc(S, b.dataset.id)); }); },
+    });
+    const obs = setInterval(() => { if (!sheets.includes(close)) { clearInterval(obs); if (!done) res(null); } }, 300);
+  });
 }
 
-function openImportPreview(txs, balance) {
+function openImportPreview(txs, balance, accId = 'kaspi') {
   K.markDuplicates(S, txs);
   txs.sort((a, b) => b.date.localeCompare(a.date));
   txs.forEach(t => { t._on = !t._dup; });
-  const kaspi = F.acc(S, 'kaspi');
+  const kaspi = F.acc(S, accId);
   const canBal = balance && kaspi && balance.date >= (kaspi.anchor?.date || '2000-01-01');
+  const isDep = F.isDeposit(kaspi);
+  const nIn = txs.filter(t => t.type === 'income' || t.depositDir === 'in').length;
   const rowHtml = (t, i) => `<div class="imp ${t._on ? '' : 'off'}" data-i="${i}">
     <input type="checkbox" data-chk="${i}" ${t._on ? 'checked' : ''} aria-label="Импортировать">
     <div class="grow min0"><div class="row"><span class="t1">${esc(t.merchant || t.op)}</span><b class="${t.type === 'income' ? 'pos' : ''}">${t.type === 'income' ? '+' : t.type === 'transfer' ? '' : '−'}${money(t.amount)}</b></div>
     <div class="row small muted"><span>${U.fmtDate(t.date)} · ${esc(t.op || '')}${t._dup ? ` · <span class="dup">${t._dup === 'exact' ? 'уже есть' : 'возможно дубль'}</span>` : ''}</span>
-    ${t.type === 'transfer' ? '<span>→ Наличные</span>' : catSelect(t.type, t.categoryId, `data-cat="${i}" class="mini"`)}</div></div></div>`;
+    ${t.type === 'transfer' ? `<span>${esc(F.acc(S, t.accountId)?.name || '')} → ${esc(F.acc(S, t.toAccountId)?.name || '')}</span>` : catSelect(t.type, t.categoryId, `data-cat="${i}" class="mini"`)}</div></div></div>`;
   const count = () => txs.filter(t => t._on).length;
   const html = `
-    <p class="small muted">Найдено ${txs.length}. ${txs.filter(t => t._dup).length ? `Дубли сняты: ${txs.filter(t => t._dup).length}. ` : ''}Проверь категории — если поменяешь у одного магазина, поменяется у всех таких же и запомнится.</p>
-    ${canBal ? `<label class="check"><input type="checkbox" id="setbal" checked> Обновить остаток Kaspi Gold: <b>${money(balance.amount)}</b> на ${U.fmtDate(balance.date)}</label>` : ''}
+    <p class="small muted">${isDep ? `Выписка депозита «${esc(kaspi.name)}». ` : ''}Найдено ${txs.length}, из них пополнений ${nIn}. ${txs.filter(t => t._dup).length ? `Дубли сняты: ${txs.filter(t => t._dup).length} (уже есть из другой выписки или уведомления). ` : ''}${isDep ? 'Пополнения записываются переводом с карты в копилку, проценты — доходом.' : 'Проверь категории — если поменяешь у одного магазина, поменяется у всех таких же и запомнится.'}</p>
+    ${canBal ? `<label class="check"><input type="checkbox" id="setbal" checked> Обновить остаток «${esc(kaspi.name)}»: <b>${money(balance.amount)}</b> на ${U.fmtDate(balance.date)}</label>` : ''}
     <div class="imp-list">${txs.map(rowHtml).join('')}</div>
     <div class="sticky-foot"><button class="btn primary block" id="impgo">Добавить ${count()}</button></div>`;
   sheet(html, {
@@ -2101,11 +2235,11 @@ function openImportPreview(txs, balance) {
       $('#impgo', r).onclick = () => {
         const sel = txs.filter(t => t._on).map(t => { const { _on, _dup, ...rest } = t; return rest; });
         S.transactions.push(...sel);
-        if (canBal && $('#setbal', r)?.checked) F.setBalance(S, 'kaspi', balance.amount, balance.date);
+        if (canBal && $('#setbal', r)?.checked) F.setBalance(S, accId, balance.amount, balance.date);
         if (sel.length) ui.txMonth = sel[0].date.slice(0, 7);
         close();
         const rec = F.detectRecurring(S).length;
-        logEvent({ icon: '📄', title: 'Импорт выписки', text: `Добавлено операций: ${sel.length}`, route: 'tx' });
+        logEvent({ icon: isDep ? '🐷' : '📄', title: isDep ? 'Импорт выписки депозита' : 'Импорт выписки', text: `Добавлено операций: ${sel.length}`, route: isDep ? 'savings' : 'tx' });
         commit(`Добавлено операций: ${sel.length}${rec ? `. Найдены регулярные платежи — смотри на главной` : ''}`);
       };
     },
@@ -2296,6 +2430,7 @@ function onboarding() {
         F.setBalance(S, 'kaspi', U.parseAmount(fv(f, 'kaspi')));
         F.setBalance(S, 'cash', U.parseAmount(fv(f, 'cash')));
         S.settings.onboarded = true;
+        S.settings.startDate ||= U.today();
         close(); commit('Готово! Добавь первый расход или загрузи выписку Kaspi.');
         if (N.isNative && !N.hasAccess()) { S.settings.autoAsked = true; save(); setTimeout(autoSetupSheet, 400); }
       };
@@ -2346,6 +2481,17 @@ const A = {
     sendChat(`Сделай разбор этого отчёта: что хорошо, что тревожит, и 3 конкретных шага, что изменить в следующем периоде.\n\n${text}`);
   },
   'period-hide': el => { S.dismissed[el.dataset.key] = true; commit(); },
+  'start-date': () => {
+    sheet(`<form class="form" id="sdf"><p class="small muted">Дни раньше этой даты не считаются «днями без трат» и не попадают в средние. Обычно это день, с которого ты записываешь все траты (или начало загруженной выписки).</p>
+      <label class="field"><span class="lbl">Учёт веду с</span><input type="date" name="d" value="${F.trackingStart(S)}" max="${U.today()}"></label>
+      <button class="btn primary block">Сохранить</button></form>`, {
+      title: 'Начало учёта', onMount(r, close) {
+        $('#sdf', r).onsubmit = e => { e.preventDefault(); const d = fv($('#sdf', r), 'd'); if (!d) return; S.settings.startDate = d; S.settings.startManual = true; close(); commit('Сохранено'); };
+      },
+    });
+  },
+  'sav-toggle': () => { ui.showSav = !ui.showSav; refresh(); },
+  'dep-import': async () => { const f = await pickFile('application/pdf,.pdf'); if (f) importKaspiPdf(f); },
   'dep-add': () => openAccForm(null, { kind: 'deposit', icon: '🐷', name: 'Kaspi Депозит' }),
   'dep-move': el => {
     const dep = F.acc(S, el.dataset.id), sp = spendAcc();
@@ -2595,7 +2741,7 @@ function scheduleSync() {
 function syncNative() {
   if (!N.isNative || !S) return;
   const s = F.safeToSpend(S), t = F.rangeStats(S, U.today(), U.today());
-  N.widget({ title: 'Можно тратить сегодня', perDay: money(s.perDay), neg: s.perDay < 0, sub: `до ${U.fmtDate(s.until)} · ${s.days} ${U.plural(s.days, 'день', 'дня', 'дней')}`, today: `Сегодня −${money(t.spending)}`, save: s.saved ? `🐷 ${money(s.saved)}` : '' });
+  N.widget({ title: 'Можно тратить сегодня', perDay: money(s.perDay), neg: s.perDay < 0, sub: `до ${U.fmtDate(s.until)} · ${s.days} ${U.plural(s.days, 'день', 'дня', 'дней')}`, today: `Сегодня −${money(t.spending)}`, save: s.saved ? '🐷 ••••' : '' });
   pushSnapshot();
   N.schedule(buildAlarms());
   N.setOptions({ confirm: S.settings.confirmPush !== false });
@@ -2822,7 +2968,7 @@ async function boot() {
   document.addEventListener('click', onClick);
   window.addEventListener('hashchange', () => { if (handleSpecialRoute()) return; closeAllSheets(); render(true); });
   document.addEventListener('visibilitychange', () => {
-    if (document.hidden) { saveNow().catch(() => { }); hiddenAt = Date.now(); }
+    if (document.hidden) { saveNow().catch(() => { }); hiddenAt = Date.now(); if (ui.showSav) { ui.showSav = false; refresh(); } }
     else {
       if (S.settings.pinHash && hiddenAt && Date.now() - hiddenAt > 120000) lock();
       swReg?.update().catch(() => { });

@@ -230,6 +230,7 @@ export async function readStatementPdf(S, file) {
     input_schema: {
       type: 'object',
       properties: {
+        statement_of: { type: 'string', enum: ['card', 'deposit'], description: 'deposit — выписка по депозиту/вкладу, card — по карте или счёту' },
         balance_end: { type: 'number', description: 'Остаток на конец периода, если указан' },
         balance_date: { type: 'string', description: 'Дата остатка YYYY-MM-DD' },
         rows: {
@@ -252,11 +253,12 @@ export async function readStatementPdf(S, file) {
   };
   const res = await structured(S, tool, [
     { pdf: data },
-    { text: 'Это выписка из банка Kaspi. Извлеки ВСЕ операции из таблицы без пропусков. Год из двух цифр — это 20XX.' },
+    { text: 'Это банковская выписка (Kaspi Gold или Kaspi Депозит). Извлеки ВСЕ операции из таблицы без пропусков, включая пополнения, вознаграждение (проценты) и снятия. Год из двух цифр — это 20XX.' },
   ], 32000);
   return {
     rows: (res.rows || []).map(x => ({ date: x.date, sign: x.sign === '+' ? 1 : -1, amount: Math.abs(+x.amount || 0), op: x.operation || '', details: x.details || '' })),
     balance: res.balance_end != null && res.balance_date ? { date: res.balance_date, amount: res.balance_end } : null,
+    kind: res.statement_of === 'deposit' ? 'deposit' : 'card',
   };
 }
 
@@ -312,6 +314,10 @@ export function buildContext(S) {
   if (bs.length) L.push('Лимиты на месяц: ' + bs.map(b => `${F.catName(S, b.catId)}: потрачено ${r(b.spent)} из ${r(b.limit)}${b.over ? ' (превышен)' : ''}`).join('; ') + '.');
   const rec = F.detectRecurring(S);
   if (rec.length) L.push('Похоже на регулярные, но нет в календаре: ' + rec.map(x => `${x.title} ~${x.amount} ₸ около ${x.day}-го`).join('; ') + '.');
+  const dsm = F.dayStats(S, ym + '-01', t), sk = F.noSpendStreak(S);
+  L.push(`Учёт ведётся с ${F.trackingStart(S)}. В этом месяце дней без трат: ${dsm.zeroDays} из ${dsm.trackedDays}; в среднем ${r(dsm.avgDay)} ₸ в день (с учётом дней без трат), ${r(dsm.avgActive)} ₸ в дни с тратами. Серия без трат сейчас ${sk.current} дн., лучшая ${sk.best} дн.`);
+  const wp = F.weekdayPattern(S, 90);
+  if (wp.days >= 14) L.push('Средние траты по дням недели (Пн..Вс): ' + wp.avg.map(v => r(v)).join(', ') + '.');
   L.push(`Операций всего: ${S.transactions.length}.`);
   return L.join('\n');
 }
