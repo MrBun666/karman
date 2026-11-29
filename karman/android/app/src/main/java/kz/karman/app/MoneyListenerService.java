@@ -19,7 +19,7 @@ import java.util.regex.Pattern;
 public class MoneyListenerService extends NotificationListenerService {
     private static final int F = Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE;
     static final Pattern AMOUNT = Pattern.compile("([+\\-−]?\\s?\\d[\\d\\s\\u00a0]*(?:[.,]\\d{1,2})?)\\s?(₸|тг|kzt|тенге)", F);
-    static final Pattern OPERATION = Pattern.compile("покупк|оплат|перевод|перевел|пополнен|сняти|плат[её]ж|списан|зачислен|поступ|возврат|получен|отправлен", F);
+    static final Pattern OPERATION = Pattern.compile("покупк|оплат|перевод|перевел|пополнен|сняти|плат[её]ж|списан|зачислен|поступ|возврат|получен|отправлен|вознагражд|начислен", F);
     static final Pattern PROMO = Pattern.compile("скидк|акци|розыгрыш|предлож|одобрен|доступен кредит|лимит до|выиграй|успей|подарок|промокод", F);
     static final Pattern PLUS = Pattern.compile("пополнен|поступ|зачислен|получил|вам перевел|перевел[аи]? вам|возврат|кэшбэк|кешбэк|\\sот\\s", F);
     static final Pattern CUT = Pattern.compile("(доступно|баланс|остаток|доступный)", F);

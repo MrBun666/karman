@@ -5,6 +5,9 @@ import android.app.Activity;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.hardware.biometrics.BiometricManager;
+import android.hardware.biometrics.BiometricPrompt;
+import android.os.CancellationSignal;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -24,6 +27,9 @@ import android.webkit.WebViewClient;
 import androidx.core.content.FileProvider;
 import androidx.webkit.WebViewAssetLoader;
 
+import com.google.android.gms.auth.api.identity.AuthorizationResult;
+import com.google.android.gms.auth.api.identity.Identity;
+import com.google.android.gms.tasks.Tasks;
 import com.google.mlkit.vision.barcode.common.Barcode;
 import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions;
 import com.google.mlkit.vision.codescanner.GmsBarcodeScanning;
@@ -33,19 +39,21 @@ import org.json.JSONObject;
 
 import java.io.File;
 import java.util.ArrayList;
+import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
 
 /** Главный экран: веб-интерфейс «Кармана» внутри WebView + мост к Android. */
 public class MainActivity extends Activity {
     static final String HOST = "appassets.androidplatform.net";
     static final String START = "https://" + HOST + "/assets/www/index.html";
-    private static final int REQ_FILE = 1, REQ_VOICE = 2, REQ_PERM = 3;
+    private static final int REQ_FILE = 1, REQ_VOICE = 2, REQ_PERM = 3, REQ_DRIVE = 4;
 
     static volatile MainActivity current;
 
     WebView web;
     private ValueCallback<Uri[]> fileCallback;
     private Uri cameraUri;
+    private volatile String driveAction;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -307,6 +315,127 @@ public class MainActivity extends Activity {
                 if (r != null && !r.isEmpty()) text = r.get(0);
             }
             js("window.__karmanNative && window.__karmanNative.onVoice(" + (text == null ? "null" : JSONObject.quote(text)) + ")");
+        } else if (requestCode == REQ_DRIVE) {
+            final String action = driveAction == null ? "connect" : driveAction;
+            driveAction = null;
+            if (resultCode != RESULT_OK) { sendDrive(action, false, "Вход в Google отменён", false); return; }
+            try {
+                AuthorizationResult r = Identity.getAuthorizationClient(this).getAuthorizationResultFromIntent(data);
+                final String token = r.getAccessToken();
+                new Thread(() -> driveRun(action, token, false)).start();
+            } catch (Exception e) {
+                sendDrive(action, false, Drive.human(e), false);
+            }
         }
+    }
+
+    // ---------- Google Диск ----------
+    /** action: connect | backup | restore. silent — без окон и сообщений (автокопия при запуске). */
+    void driveStart(final String action, final boolean silent) {
+        new Thread(() -> {
+            if ("backup".equals(action)) Store.p(this).edit().putLong("drive_try", System.currentTimeMillis()).apply();
+            try {
+                final AuthorizationResult r = Tasks.await(Identity.getAuthorizationClient(this).authorize(Drive.request()), 60, TimeUnit.SECONDS);
+                if (r.hasResolution()) {
+                    if (silent) {
+                        Drive.fail(this, new Drive.NeedSignIn().getMessage());
+                        sendDrive(action, false, null, true);
+                        return;
+                    }
+                    driveAction = action;
+                    runOnUiThread(() -> {
+                        try {
+                            startIntentSenderForResult(r.getPendingIntent().getIntentSender(), REQ_DRIVE, null, 0, 0, 0);
+                        } catch (Exception e) {
+                            sendDrive(action, false, "Не удалось открыть вход Google: " + e.getMessage(), false);
+                        }
+                    });
+                    return;
+                }
+                driveRun(action, r.getAccessToken(), silent);
+            } catch (Exception e) {
+                String msg = Drive.human(e);
+                if (!"restore".equals(action)) Drive.fail(this, msg);
+                sendDrive(action, false, msg, silent);
+            }
+        }).start();
+    }
+
+    /** Фоновый поток: сам обмен с Google Диском. */
+    private void driveRun(String action, String token, boolean silent) {
+        try {
+            if (token == null || token.isEmpty()) throw new Exception("Google не выдал доступ к Диску");
+            if ("restore".equals(action)) {
+                Drive.download(this, token);
+            } else {
+                if ("connect".equals(action)) Drive.markConnected(this, Drive.email(token));
+                Drive.upload(this, token);
+                Drive.ok(this);
+                BackupJob.schedule(this);
+            }
+            sendDrive(action, true, null, silent);
+        } catch (Exception e) {
+            String msg = Drive.human(e);
+            if (!"restore".equals(action)) Drive.fail(this, msg);
+            sendDrive(action, false, msg, silent);
+        }
+    }
+
+    private void sendDrive(String action, boolean ok, String error, boolean silent) {
+        try {
+            JSONObject o = new JSONObject(Drive.status(this));
+            o.put("action", action);
+            o.put("ok", ok);
+            o.put("silent", silent);
+            if (error != null) o.put("error", error);
+            js("window.__karmanNative && window.__karmanNative.onDrive && window.__karmanNative.onDrive(" + JSONObject.quote(o.toString()) + ")");
+        } catch (Exception ignored) { }
+    }
+
+    // ---------- Отпечаток пальца ----------
+    boolean bioAvailable() {
+        try {
+            if (Build.VERSION.SDK_INT >= 30) {
+                BiometricManager bm = getSystemService(BiometricManager.class);
+                return bm != null && bm.canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_WEAK) == BiometricManager.BIOMETRIC_SUCCESS;
+            }
+            if (Build.VERSION.SDK_INT == 29) {
+                BiometricManager bm = getSystemService(BiometricManager.class);
+                //noinspection deprecation
+                return bm != null && bm.canAuthenticate() == BiometricManager.BIOMETRIC_SUCCESS;
+            }
+        } catch (Exception ignored) { }
+        return false;
+    }
+
+    void bioAuth() {
+        if (Build.VERSION.SDK_INT < 29) { bio(false, "На этом телефоне вход по отпечатку не поддерживается"); return; }
+        try {
+            BiometricPrompt.Builder b = new BiometricPrompt.Builder(this)
+                    .setTitle("Карман")
+                    .setSubtitle("Вход по отпечатку пальца")
+                    .setNegativeButton("PIN-код", getMainExecutor(), (d, w) -> bio(false, null));
+            if (Build.VERSION.SDK_INT >= 30) b.setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_WEAK);
+            b.build().authenticate(new CancellationSignal(), getMainExecutor(), new BiometricPrompt.AuthenticationCallback() {
+                @Override
+                public void onAuthenticationSucceeded(BiometricPrompt.AuthenticationResult result) {
+                    bio(true, null);
+                }
+
+                @Override
+                public void onAuthenticationError(int code, CharSequence msg) {
+                    boolean quiet = code == BiometricPrompt.BIOMETRIC_ERROR_USER_CANCELED
+                            || code == BiometricPrompt.BIOMETRIC_ERROR_CANCELED
+                            || code == BiometricPrompt.BIOMETRIC_ERROR_NEGATIVE_BUTTON;
+                    bio(false, quiet || msg == null ? null : msg.toString());
+                }
+            });
+        } catch (Exception e) {
+            bio(false, "Не удалось запустить вход по отпечатку");
+        }
+    }
+
+    private void bio(boolean ok, String msg) {
+        js("window.__karmanNative && window.__karmanNative.onBio && window.__karmanNative.onBio(" + ok + "," + (msg == null ? "null" : JSONObject.quote(msg)) + ")");
     }
 }

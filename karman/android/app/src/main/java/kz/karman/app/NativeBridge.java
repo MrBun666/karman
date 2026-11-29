@@ -94,6 +94,35 @@ final class NativeBridge {
     @JavascriptInterface
     public void loadPageText(final String url) { a.runOnUiThread(() -> a.loadPageText(url)); }
 
+    // ---------- Google Диск ----------
+    @JavascriptInterface
+    public boolean saveSnapshot(String json) { return Drive.saveSnapshot(a, json); }
+
+    @JavascriptInterface
+    public void driveConnect() { a.driveStart("connect", false); }
+
+    @JavascriptInterface
+    public void driveBackupNow(boolean silent) { a.driveStart("backup", silent); }
+
+    @JavascriptInterface
+    public void driveRestore() { a.driveStart("restore", false); }
+
+    @JavascriptInterface
+    public String driveTakeRestore() { return Drive.takeRestore(a); }
+
+    @JavascriptInterface
+    public void driveDisconnect() { Drive.disconnect(a); }
+
+    @JavascriptInterface
+    public String driveStatus() { return Drive.status(a); }
+
+    // ---------- Отпечаток ----------
+    @JavascriptInterface
+    public boolean bioAvailable() { return a.bioAvailable(); }
+
+    @JavascriptInterface
+    public void bioAuth() { a.runOnUiThread(a::bioAuth); }
+
     @JavascriptInterface
     public void openUrl(String url) {
         if (url != null && (url.startsWith("https://") || url.startsWith("http://"))) a.openExternal(url);
