@@ -40,15 +40,20 @@ function sheet(html, { title = '', onMount, full = false, cls = '' } = {}) {
     w.classList.remove('open');
     setTimeout(() => w.remove(), 220);
     if (!sheets.length) document.body.classList.remove('noscroll');
-    if (!fromNav) { ignorePops++; history.back(); }
+    // «назад» в истории откладываем: если сразу откроется следующее окно (вопрос → форма), оно займёт этот шаг
+    if (!fromNav) { pendingBack++; setTimeout(flushBack, 0); }
   };
   w.querySelector('.sheet-bg').onclick = () => close();
   w.querySelector('.sheet-x').onclick = () => close();
   sheets.push(close);
-  history.pushState({ sheet: true }, '');
+  if (pendingBack > 0) pendingBack--; else history.pushState({ sheet: true }, '');
   requestAnimationFrame(() => w.classList.add('open'));
   onMount?.(w.querySelector('.sheet-body'), close);
   return close;
+}
+let pendingBack = 0;
+function flushBack() {
+  while (pendingBack > 0) { pendingBack--; ignorePops++; history.back(); }
 }
 window.addEventListener('popstate', () => {
   if (ignorePops > 0) { ignorePops--; return; }
@@ -106,7 +111,11 @@ function md(t) {
   return html;
 }
 
-const kfmt = n => n >= 1e6 ? (n / 1e6).toFixed(1).replace('.0', '') + 'м' : n >= 1000 ? Math.round(n / 1000) + 'к' : Math.round(n) + '';
+const kfmt = n => {
+  const a = Math.abs(n), sg = n < 0 ? '−' : '';
+  const r1 = x => (Math.round(x * 10) / 10).toString().replace('.', ',');
+  return sg + (a >= 1e6 ? r1(a / 1e6) + 'м' : a >= 10000 ? Math.round(a / 1000) + 'к' : a >= 1000 ? r1(a / 1000) + 'к' : Math.round(a));
+};
 const fv = (f, n) => f.elements[n]?.value ?? '';
 const fc = (f, n) => !!f.elements[n]?.checked;
 const validDate = s => /^\d{4}-\d{2}-\d{2}$/.test(s || '');
@@ -124,6 +133,13 @@ const monthSwitch = (key) => `<div class="mswitch"><button data-a="month" data-k
 const bar = (p, cls = '') => `<div class="bar ${cls}"><i style="width:${Math.round(U.clamp(p, 0, 1) * 100)}%"></i></div>`;
 
 function txTitle(t) { return t.note || t.merchant || (t.type === 'transfer' ? 'Перевод между счетами' : F.catName(S, t.categoryId)); }
+// Сумма счёта в его валюте + «≈ в основной», если валюты разные
+function accAmt(a, amount) {
+  const c = F.accCur(a);
+  if (c === F.base(S)) return money(amount);
+  const r = F.accRate(S, a);
+  return `${F.fmtCur(amount, c)}${r ? `<span class="eq">≈ ${money(amount * r)}</span>` : ''}`;
+}
 function txRow(t) {
   const c = F.cat(S, t.categoryId), a = F.acc(S, t.accountId);
   const isT = t.type === 'transfer';
@@ -131,7 +147,7 @@ function txRow(t) {
   return `<div class="tx" data-a="tx-edit" data-id="${t.id}">
     <div class="ic">${isT ? '🔄' : (c?.icon || '•')}</div>
     <div class="grow min0"><div class="t1">${esc(txTitle(t))}</div><div class="sub">${esc(sub)}${t.items?.length ? ` · 🧾 ${t.items.length}` : ''}</div></div>
-    <div class="amt ${t.type === 'income' ? 'pos' : isT ? 'muted' : ''}">${t.type === 'income' ? '+' : isT ? '' : '−'}${F.fmtCur(t.amount, F.accCur(a))}${isT && t.toAmount != null && F.accCur(F.acc(S, t.toAccountId)) !== F.accCur(a) ? `<div class="small muted">→ ${F.fmtCur(t.toAmount, F.accCur(F.acc(S, t.toAccountId)))}</div>` : ''}</div></div>`;
+    <div class="amt ${t.type === 'income' ? 'pos' : isT ? 'muted' : ''}">${t.type === 'income' ? '+' : isT ? '' : '−'}${F.fmtCur(t.amount, F.accCur(a))}${isT && t.toAmount != null && F.accCur(F.acc(S, t.toAccountId)) !== F.accCur(a) ? `<div class="small muted">→ ${F.fmtCur(t.toAmount, F.accCur(F.acc(S, t.toAccountId)))}</div>` : F.accCur(a) !== F.base(S) && !isT ? `<span class="eq">≈ ${money(F.txKzt(S, t))}</span>` : ''}</div></div>`;
 }
 function occRow(o, withDate = true) {
   const ev = o.ev, c = F.cat(S, ev.categoryId);
@@ -171,6 +187,7 @@ const ROUTES = {
 const route = () => (location.hash.slice(1).split('?')[0]) || 'home';
 
 function render(scrollTop = false) {
+  if (S) U.setCurSym(F.curSym(F.base(S)));
   const r = ROUTES[route()] || ROUTES.home;
   const res = r.render();
   const v = $('#view');
@@ -205,7 +222,7 @@ function vHome() {
   <section class="hero">
     <div class="muted small">${hi}${S.settings.name ? ', ' + esc(S.settings.name) : ''} · ${U.fmtDateRel(U.today())}</div>
     <div class="big ${bal < 0 ? 'neg' : ''}">${money(bal)}</div>
-    <div class="acc-list">${S.accounts.filter(a => !a.hidden && !F.isFamily(a) && !F.isDeposit(a)).map(a => `<button class="acc-chip" data-a="acc-edit" data-id="${a.id}"><span>${a.icon}</span><span class="grow">${esc(a.name)}</span><b>${F.fmtCur(F.accountBalance(S, a), F.accCur(a))}</b></button>`).join('')}
+    <div class="acc-list">${S.accounts.filter(a => !a.hidden && !F.isFamily(a) && !F.isDeposit(a)).map(a => `<button class="acc-chip" data-a="acc-edit" data-id="${a.id}"><span>${a.icon}</span><span class="grow">${esc(a.name)}</span><b class="right">${accAmt(a, F.accountBalance(S, a))}</b></button>`).join('')}
     ${deps.length ? `<div class="acc-chip piggy"><span data-a="go" data-to="savings">🐷</span><span class="grow" data-a="go" data-to="savings">Копилка${depFc.perMonth >= 1 && ui.showSav ? ` <span class="small muted">+${money(depFc.perMonth)}/мес</span>` : ''}</span><b data-a="go" data-to="savings">${sv(depFc.now)}</b>${eyeBtn('mini')}</div>` : ''}</div>
   </section>
 
@@ -273,8 +290,8 @@ function txListHtml() {
   const byDay = {};
   for (const t of list) (byDay[t.date] ||= []).push(t);
   const inc = U.sum(list.filter(t => t.type === 'income' && !F.cat(S, t.categoryId)?.excluded), t => F.txKzt(S, t));
-  const exp = U.sum(list.filter(t => t.type === 'expense'), t => F.txKzt(S, t));
-  return `<div class="tx-sum small muted">${list.length} ${U.plural(list.length, 'операция', 'операции', 'операций')} · <span class="pos">+${money(inc)}</span> · −${money(exp)}</div>` +
+  const exp = U.sum(list, t => F.txSpend(S, t));
+  return `<div class="tx-sum small muted">${list.length} ${U.plural(list.length, 'операция', 'операции', 'операций')} · <span class="pos">+${money(inc)}</span> · траты −${money(exp)}</div>` +
     Object.entries(byDay).map(([d, arr]) => {
       const dayExp = U.sum(arr.filter(t => t.type === 'expense'), t => t.amount);
       return `<div class="day-h"><span>${U.fmtDateRel(d)}</span><span>${dayExp ? '−' + money(dayExp) : ''}</span></div><div class="card list">${arr.map(txRow).join('')}</div>`;
@@ -468,7 +485,7 @@ function dayBarsSvg(r) {
   const ay = y(avg);
   return `<svg viewBox="0 0 ${W} ${H}" class="chart" role="img" aria-label="Траты по дням, зелёные точки — дни без трат">
     <line x1="0" x2="${W}" y1="${H - pb}" y2="${H - pb}" class="base"/>${bars}
-    ${avg > 0 ? `<line x1="0" x2="${W}" y1="${ay.toFixed(1)}" y2="${ay.toFixed(1)}" class="avgline"/><text x="${W - 2}" y="${(ay - 4).toFixed(1)}" text-anchor="end" class="ax">среднее ${kfmt(avg)}</text>` : ''}
+    ${avg > 0 ? `<line x1="0" x2="${W}" y1="${ay.toFixed(1)}" y2="${ay.toFixed(1)}" class="avgline"/><text x="${W - 2}" y="${(ay - 4).toFixed(1)}" text-anchor="end" class="ax avgtext">среднее ${kfmt(avg)}</text>` : ''}
   </svg>`;
 }
 
@@ -505,7 +522,7 @@ function vReports() {
       <div class="muted small">Потрачено</div>
       <div class="big2">${money(st.spending)}</div>
       <div class="small mt6">${showChange ? `<span class="${r.change > 0 ? 'neg' : 'pos'}">${r.change > 0 ? '▲' : '▼'} ${Math.abs(r.change)}%</span> ${toName} (${money(prev.spending)})` : prev.spending ? `<span class="muted">${prevName}: ${money(prev.spending)}</span>` : ''}</div>
-      <div class="trio mt12"><div><span class="muted small">Доход</span><b class="pos">${money(st.income)}</b></div><div><span class="muted small">Отложено</span><b>${money(st.savings)}</b></div>
+      <div class="trio mt12"><div><span class="muted small">Доход</span><b class="pos">${money(st.income)}</b></div><div><span class="muted small">${st.savings < 0 ? 'Из копилки' : 'Отложено'}</span><b>${money(Math.abs(st.savings))}</b></div>
         <div><span class="muted small">${p.kind === 'day' ? 'Операций' : 'В среднем/день'}</span><b>${p.kind === 'day' ? st.txs.length : money(r.avgDay)}</b></div></div>
       ${p.kind !== 'day' && r.ds.zeroDays ? '<div class="small muted mt6">Среднее в день считается по всем дням, включая дни без трат.</div>' : ''}
       ${lim ? `<div class="limit mt12"><div class="row small"><span>Лимит на сегодня <b>${money(lim.limit)}</b></span><span class="${lim.left < 0 ? 'neg' : 'pos'}">${lim.left < 0 ? 'перерасход ' + money(-lim.left) : 'осталось ' + money(lim.left)}</span></div>${bar(lim.limit > 0 ? lim.spent / lim.limit : 1, lim.left < 0 ? 'over' : 'accent')}</div>` : ''}
@@ -628,8 +645,8 @@ function vStats() {
       ${nw.iOwe ? `<div class="row li small"><span>🫴 Ты должен людям</span><b class="neg">−${money(nw.iOwe)}</b></div>` : ''}
       ${nw.loans ? `<div class="row li small"><span>🏦 Кредиты</span><b class="neg">−${money(nw.loans)}</b></div>` : ''}
     </div>
-    <div class="card"><div class="trio"><div><span class="muted small">Доход</span><b class="pos">${money(st.income)}</b></div><div><span class="muted small">Расход</span><b>${money(st.spending)}</b></div><div><span class="muted small">Отложено</span><b>${money(st.savings)}</b></div></div>
-    ${st.income ? `<div class="small muted mt6">Остаток месяца: <b class="${st.income - st.spending - st.savings < 0 ? 'neg' : 'pos'}">${money(st.income - st.spending - st.savings)}</b> · норма сбережений ${Math.round(Math.max(0, st.savings) / st.income * 100)}%</div>` : ''}
+    <div class="card"><div class="trio"><div><span class="muted small">Доход</span><b class="pos">${money(st.income)}</b></div><div><span class="muted small">Расход</span><b>${money(st.spending)}</b></div><div><span class="muted small">${st.savings < 0 ? 'Из копилки' : 'Отложено'}</span><b>${money(Math.abs(st.savings))}</b></div></div>
+    ${st.income ? `<div class="small muted mt6">Остаток месяца: <b class="${st.income - st.spending - st.savings < 0 ? 'neg' : 'pos'}">${money(st.income - st.spending - st.savings)}</b> · ${st.savings >= 0 ? `норма сбережений ${Math.round(st.savings / st.income * 100)}%` : 'в этом месяце из копилки взято больше, чем отложено'}</div>` : ''}
     ${forecast ? `<div class="small mt6">Прогноз расходов на месяц: <b>${money(forecast)}</b>${usual?.months ? ` <span class="muted">· обычно ${money(usual.spending / usual.k)}</span>` : ''}</div>` : ''}</div>
 
     ${monthRhythmHtml(ym, ds)}
@@ -649,10 +666,11 @@ function vStats() {
       <p class="small muted">${base ? 'Проценты — от дохода месяца.' : 'Дохода за месяц нет — проценты от всех трат.'} Группу категории можно поменять в настройках.</p>
     </div>
 
-    <div class="card"><div class="card-h"><h2>${months.length >= 6 ? 'Полгода' : 'По месяцам'}</h2><div class="legend small"><span><i class="sw s1"></i>доход</span><span><i class="sw s2"></i>расход</span></div></div>
+    ${months.length ? `<div class="card"><div class="card-h"><h2>${months.length >= 6 ? 'Полгода' : 'По месяцам'}</h2><div class="legend small"><span><i class="sw s1"></i>доход</span><span><i class="sw s2"></i>расход</span></div></div>
       <svg viewBox="0 0 ${W} ${H}" class="chart" role="img" aria-label="Доходы и расходы за 6 месяцев"><line x1="0" x2="${W}" y1="${H - pb}" y2="${H - pb}" class="base"/>${bars}</svg>
       <table class="tbl small"><thead><tr><th>Месяц</th><th>Доход</th><th>Расход</th><th>Итог</th></tr></thead><tbody>${months.map(m => `<tr><td>${U.fmtMonthShort(m.ym)}</td><td>${U.num(m.income)}</td><td>${U.num(m.spending)}</td><td class="${m.income - m.spending < 0 ? 'neg' : ''}">${U.num(m.income - m.spending)}</td></tr>`).join('')}</tbody></table>
-    </div>
+      <p class="small muted">«Итог» = доход − расходы (без переводов в копилку и долгов).</p>
+    </div>` : ''}
 
     ${weekdayHtml()}
     ${merchantsHtml(ym)}
@@ -677,8 +695,14 @@ function monthRhythmHtml(ym, ds) {
   const tracked = ds.days.filter(x => x.tracked);
   if (!tracked.length) return '';
   const sk = F.noSpendStreak(S);
-  const mx = Math.max(1, ...ds.days.map(x => x.spent));
-  const lvl = v => v < 0.5 ? 0 : v < mx * 0.15 ? 1 : v < mx * 0.35 ? 2 : v < mx * 0.65 ? 3 : 4;
+  // цвет по месту дня среди дней с тратами: четверть самых «дешёвых» — светлые, четверть самых дорогих — яркие
+  const sorted = ds.days.filter(x => x.spent >= 0.5).map(x => x.spent).sort((a, b) => a - b);
+  const lvl = v => {
+    if (v < 0.5) return 0;
+    if (sorted.length < 4) return 2;
+    const below = sorted.filter(x => x < v).length;
+    return 1 + Math.min(3, Math.floor(below / sorted.length * 4));
+  };
   const lead = (U.parseYmd(ym + '-01').getDay() + 6) % 7;
   const cells = [...Array(lead).fill('<i></i>'), ...ds.days.map(x => {
     const n = +x.date.slice(8);
@@ -829,7 +853,7 @@ function openReceiptEditor(txId = null, preset = {}) {
     <div class="field"><span class="lbl">Позиции</span><div id="ritems">${items.map(rowHtml).join('')}</div>
       <button type="button" class="btn ghost small mt6" id="radd">+ Позиция</button></div>
     <div class="row li"><span>Сумма позиций</span><b id="rsum"></b></div>
-    ${fromBank ? '' : `<label class="field"><span class="lbl">Итого по чеку, ₸</span><input name="total" inputmode="decimal" value="${tx?.amount ?? preset.total ?? ''}" placeholder="пусто — сумма позиций"></label>`}
+    ${fromBank ? '' : `<label class="field"><span class="lbl">Итого по чеку, ${U.curSym()}</span><input name="total" inputmode="decimal" value="${tx?.amount ?? preset.total ?? ''}" placeholder="пусто — сумма позиций"></label>`}
     <p class="small warn" id="rwarn" hidden></p>
     <div class="actions">${tx ? '<button type="button" class="btn ghost danger" data-delr>Удалить</button>' : ''}<button class="btn primary grow">Сохранить</button></div>
   </form>`;
@@ -916,7 +940,63 @@ function deleteReceipt(tx, closeEditor) {
 
 // ----- Уроки -----
 function vLearn() {
-  return { html: LESSONS.map(l => `<details class="card lesson"><summary><span>${l.icon}</span> ${esc(l.title)}</summary><div class="lbody">${md(l.body)}</div></details>`).join('') + `<button class="btn block mt12" data-a="chat-ask" data-q="Объясни простыми словами: ">🤖 Спросить ИИ про финансы</button>` };
+  const avg = F.avgMonthly(S, 3);
+  const inc = S.settings.monthlyIncome || avg?.income || 0;
+  const mine = avg ? `<div class="card"><h2>Твои цифры</h2>
+      <div class="row li small"><span>Средние расходы в месяц</span><b>${money(avg.spending)}</b></div>
+      <div class="row li small"><span>Подушка на 3–6 месяцев</span><b>${money(avg.spending * 3)} – ${money(avg.spending * 6)}</b></div>
+      ${inc ? `<div class="row li small"><span>10% дохода на накопления</span><b>${money(inc * 0.1)}/мес</b></div>
+      <div class="row li small"><span>Час твоей работы</span><b>≈ ${money(inc / 176)}</b></div>` : ''}
+      <p class="small muted">Посчитано по ${avg.months} ${U.plural(avg.months, 'полному месяцу', 'полным месяцам', 'полным месяцам')} учёта.</p></div>` : '';
+  const html = `${mine}
+    <h2 class="sec">Калькуляторы</h2>
+    <details class="card calc" open><summary>📈 Вклад: сколько будет</summary><form class="form" id="c-dep" autocomplete="off">
+      <div class="row2"><label class="field"><span class="lbl">Сейчас, ${U.curSym()}</span><input name="a" inputmode="decimal" value="100000"></label><label class="field"><span class="lbl">Пополнять в месяц, ${U.curSym()}</span><input name="m" inputmode="decimal" value="20000"></label></div>
+      <div class="row2"><label class="field"><span class="lbl">Ставка, % годовых</span><input name="r" inputmode="decimal" value="14"></label><label class="field"><span class="lbl">Срок, месяцев</span><input name="n" inputmode="numeric" value="12"></label></div>
+      <div class="calc-out" id="o-dep"></div></form></details>
+    <details class="card calc"><summary>🏦 Кредит: платёж и переплата</summary><form class="form" id="c-loan" autocomplete="off">
+      <div class="row2"><label class="field"><span class="lbl">Сумма, ${U.curSym()}</span><input name="a" inputmode="decimal" value="1000000"></label><label class="field"><span class="lbl">Ставка (ГЭСВ), %</span><input name="r" inputmode="decimal" value="24"></label></div>
+      <label class="field"><span class="lbl">Срок, месяцев</span><input name="n" inputmode="numeric" value="24"></label>
+      <div class="calc-out" id="o-loan"></div></form></details>
+    <details class="card calc"><summary>🎯 Цель: сколько откладывать</summary><form class="form" id="c-goal" autocomplete="off">
+      <div class="row2"><label class="field"><span class="lbl">Нужно, ${U.curSym()}</span><input name="a" inputmode="decimal" value="500000"></label><label class="field"><span class="lbl">Уже есть, ${U.curSym()}</span><input name="h" inputmode="decimal" value="0"></label></div>
+      <div class="row2"><label class="field"><span class="lbl">За сколько месяцев</span><input name="n" inputmode="numeric" value="10"></label><label class="field"><span class="lbl">Ставка депозита, %</span><input name="r" inputmode="decimal" value="0"></label></div>
+      <div class="calc-out" id="o-goal"></div></form></details>
+    <h2 class="sec">Уроки</h2>
+    ${LESSONS.map(l => `<details class="card lesson"><summary><span>${l.icon}</span> ${esc(l.title)}</summary><div class="lbody">${md(l.body)}</div></details>`).join('')}
+    <button class="btn block mt12" data-a="chat-ask" data-q="Объясни простыми словами: ">🤖 Спросить ИИ про финансы</button>
+    <p class="small muted mt6">Калькуляторы считают примерно: ежемесячная капитализация и аннуитетный платёж. Точные условия — в договоре банка.</p>`;
+  return {
+    html, mount(v) {
+      const num = (f, n) => U.parseAmount(fv(f, n)) || 0;
+      const calc = {
+        dep: f => {
+          const a = num(f, 'a'), m = num(f, 'm'), r = num(f, 'r') / 1200, n = Math.min(600, Math.round(num(f, 'n')));
+          let b = a, put = a;
+          for (let i = 0; i < n; i++) { b = b * (1 + r) + m; put += m; }
+          return `<div class="big2 pos">${money(b)}</div><div class="row li small"><span>Вложишь</span><b>${money(put)}</b></div><div class="row li small"><span>Проценты</span><b class="pos">+${money(b - put)}</b></div>`;
+        },
+        loan: f => {
+          const a = num(f, 'a'), r = num(f, 'r') / 1200, n = Math.max(1, Math.round(num(f, 'n')));
+          const pay = r ? a * r / (1 - Math.pow(1 + r, -n)) : a / n;
+          const h = F.hoursOfWork(S, pay);
+          return `<div class="big2">${money(pay)}<span class="small muted"> в месяц</span></div><div class="row li small"><span>Всего отдашь</span><b>${money(pay * n)}</b></div><div class="row li small"><span>Переплата</span><b class="neg">+${money(pay * n - a)}</b></div>${inc ? `<div class="small ${pay > inc * 0.4 ? 'neg' : 'muted'}">Это ${Math.round(pay / inc * 100)}% дохода${pay > inc * 0.4 ? ' — слишком большая нагрузка (ориентир до 30–40%)' : ''}${h ? ` · ≈ ${Math.round(h)} ч работы` : ''}.</div>` : ''}`;
+        },
+        goal: f => {
+          const a = num(f, 'a'), h = num(f, 'h'), n = Math.max(1, Math.round(num(f, 'n'))), r = num(f, 'r') / 1200;
+          const grow = h * Math.pow(1 + r, n);
+          const need = Math.max(0, a - grow);
+          const per = r ? need * r / (Math.pow(1 + r, n) - 1) : need / n;
+          return need <= 0 ? '<div class="pos"><b>Уже хватает 🎉</b></div>' : `<div class="big2">${money(per)}<span class="small muted"> в месяц</span></div><div class="small muted">≈ ${money(per / 4.35)} в неделю${inc ? ` · ${Math.round(per / inc * 100)}% дохода` : ''}</div>`;
+        },
+      };
+      for (const k of Object.keys(calc)) {
+        const f = $('#c-' + k, v), o = $('#o-' + k, v);
+        const run = () => { o.innerHTML = calc[k](f); };
+        f.oninput = run; f.onsubmit = e => e.preventDefault(); run();
+      }
+    },
+  };
 }
 
 // ----- Импорт -----
@@ -954,7 +1034,8 @@ function vSettings() {
         <label class="field"><span class="lbl">Доход в месяц</span><input name="monthlyIncome" inputmode="decimal" value="${st.monthlyIncome || ''}" placeholder="для «часов работы»"></label>
       </div>
       <label class="field"><span class="lbl">Счёт для быстрого ввода</span>${accChips('defaultAccount', st.defaultAccount)}</label>
-      <h2 class="mt12">ИИ (Claude)</h2>
+      <div class="row li"><span>💱 Основная валюта<div class="small muted">В ней итоги, бюджеты, цели, календарь. Счета в других валютах показываются в своей валюте и рядом — в основной.</div></span><button type="button" class="btn small" data-a="base-cur">${F.base(S)} ${F.curSym(F.base(S))}</button></div>
+      <h2 class="mt12">ИИ-помощник</h2>
       <p class="small pos">✓ ИИ уже подключён — бесплатный Google Gemini, ничего вводить не нужно.</p>
       <label class="field"><span class="lbl">Модель ИИ</span><select name="model">${AI.MODELS.map(m => `<option value="${m.id}" ${m.id === st.model ? 'selected' : ''}>${esc(m.name)}</option>`).join('')}<option value="__custom" ${!AI.FREE_IDS.includes(st.model) ? 'selected' : ''}>Своя модель…</option></select></label>
       <label class="field" id="custw" ${AI.FREE_IDS.includes(st.model) ? 'hidden' : ''}><span class="lbl">ID своей модели</span><input name="customModel" autocomplete="off" autocapitalize="off" spellcheck="false" value="${AI.FREE_IDS.includes(st.model) ? '' : esc(st.model)}" placeholder="например gemini-3.1-pro-preview"></label>
@@ -965,7 +1046,7 @@ function vSettings() {
     </form>
 
     <div class="card"><div class="card-h"><h2>Счета</h2><button class="btn small" data-a="acc-add">+ Счёт</button></div>
-      ${S.accounts.filter(a => !F.isFamily(a)).map(a => `<div class="row li" data-a="acc-edit" data-id="${a.id}"><span>${a.icon} ${esc(a.name)}${F.isDeposit(a) ? ` <span class="muted small">· копилка${a.rate ? ' ' + a.rate + '%' : ''}</span>` : ''}${a.hidden ? ' <span class="muted small">(скрыт)</span>' : ''}</span><b>${F.isDeposit(a) && !ui.showSav ? '•••• ₸' : F.fmtCur(F.accountBalance(S, a), F.accCur(a))}</b></div>`).join('')}
+      ${S.accounts.filter(a => !F.isFamily(a)).map(a => `<div class="row li" data-a="acc-edit" data-id="${a.id}"><span>${a.icon} ${esc(a.name)}${F.isDeposit(a) ? ` <span class="muted small">· копилка${a.rate ? ' ' + a.rate + '%' : ''}</span>` : ''}${a.hidden ? ' <span class="muted small">(скрыт)</span>' : ''}</span><b class="right">${F.isDeposit(a) && !ui.showSav ? '•••• ' + F.curSym(F.accCur(a)) : accAmt(a, F.accountBalance(S, a))}</b></div>`).join('')}
       ${S.accounts.some(F.isDeposit) ? `<div class="right">${eyeBtn()}</div>` : ''}
       ${ratesLine()}
       <p class="small muted">Нажми на счёт, чтобы указать точный остаток, если он разошёлся с банком.</p></div>
@@ -1030,7 +1111,7 @@ function readModel(f) {
 
 // ============ Копилка и депозиты ============
 // Накопления скрыты при каждом открытии приложения — показываются по кнопке 👁
-const sv = (n, o) => ui.showSav ? money(n, o) : '•••• ₸';
+const sv = (n, o) => ui.showSav ? money(n, o) : '•••• ' + U.curSym();
 const eyeBtn = (cls = '') => `<button class="eye ${cls}" data-a="sav-toggle" aria-label="${ui.showSav ? 'Скрыть накопления' : 'Показать накопления'}">${ui.showSav ? '🙈 Скрыть' : '👁 Показать'}</button>`;
 // Когда появляется копилка: старые «На депозит» (трата «Накопления») и «С депозита» становятся переводами
 function linkDepositHistory(dep) {
@@ -1064,7 +1145,7 @@ function vSavings() {
       <ul class="small"><li>пополнения считаются <b>накоплениями</b>, а не тратами;</li><li>«Можно тратить в день» не учитывает эти деньги;</li><li>я посчитаю проценты и покажу, сколько будет через год;</li><li>уведомления Kaspi о пополнении депозита запишутся сами.</li></ul>
       <button class="btn primary block" data-a="dep-add">🐷 Добавить депозит</button></div>`}
     ${deps.length ? `<div class="card form"><h2>Через 12 месяцев</h2>
-      <label class="field"><span class="lbl">Пополнять каждый месяц, ₸</span><input id="dfm" inputmode="decimal" value="${Math.round(fc.monthly) || ''}" placeholder="0"></label>
+      <label class="field"><span class="lbl">Пополнять каждый месяц, ${U.curSym()}</span><input id="dfm" inputmode="decimal" value="${Math.round(fc.monthly) || ''}" placeholder="0"></label>
       <div id="dfout">${forecastHtml(fc)}</div></div>` : ''}
     <div class="card"><h2>🪙 Копилка на сдачу</h2>
       <p class="small muted">Каждая трата мысленно округляется вверх, разница копится. Например, купил на 1 730 ₸ — при округлении до 100 в копилку идёт 70 ₸. Раз в неделю переведи накопленное на депозит.</p>
@@ -1221,9 +1302,36 @@ async function familyImport(file) {
   } catch (e) { toast(e.message); }
 }
 
+// ============ Смена основной валюты ============
+async function changeBase(to) {
+  const from = F.base(S);
+  if (to === from) return;
+  // курс нужен, чтобы пересчитать суммы: from → to
+  if (!S.rates?.kzt?.[to === 'KZT' ? from : to] && !(from === 'KZT' && to === 'KZT')) await updateRates(true);
+  const kzt = c => c === 'KZT' ? 1 : S.rates?.kzt?.[c] || 0;
+  const k = kzt(from) && kzt(to) ? kzt(from) / kzt(to) : 0; // 1 единица старой = k новой
+  let convert = false;
+  if (k && await ask(`Основная валюта: ${to}`, `Пересчитать суммы бюджетов, целей, календаря, кредитов, долгов и дохода из ${from} в ${to} по курсу 1 ${F.curSym(from)} = ${String(Math.round(k * 10000) / 10000).replace('.', ',')} ${F.curSym(to)}?<br><br>«Нет» — числа останутся как есть, поменяется только валюта.`, 'Пересчитать')) convert = true;
+  if (convert) {
+    const c = v => v ? Math.round(v * k * 100) / 100 : v;
+    for (const e of S.events) e.amount = c(e.amount);
+    for (const key of Object.keys(S.budgets)) S.budgets[key] = c(S.budgets[key]);
+    for (const g of S.goals) { g.target = c(g.target); g.saved = c(g.saved); g.monthly = c(g.monthly); }
+    for (const d of S.debts) { d.balance = c(d.balance); d.minPayment = c(d.minPayment); }
+    for (const p of S.people || []) { p.amount = c(p.amount); for (const x of p.payments || []) x.amount = c(x.amount); }
+    S.settings.monthlyIncome = c(S.settings.monthlyIncome);
+  }
+  // свой курс у валютных счетов был «в старой валюте за 1 единицу»
+  for (const a of S.accounts) if (a.fx) { if (k) a.fx = Math.round(a.fx * k * 10000) / 10000; else delete a.fx; }
+  S.settings.baseCurrency = to;
+  U.setCurSym(F.curSym(to));
+  commit(`Основная валюта: ${to}${convert ? ', суммы пересчитаны' : ''}`);
+  updateRates();
+}
+
 // ============ Курсы валют ============
 async function updateRates(force = false) {
-  const need = S.accounts.some(a => F.accCur(a) !== 'KZT' && !a.fx);
+  const need = S.accounts.some(a => !F.isFamily(a) && F.accCur(a) !== F.base(S) && !a.fx);
   if (!force && (!need || S.rates?.date === U.today())) return;
   const tries = [
     async () => { const j = await (await fetch('https://cdn.jsdelivr.net/npm/@fawazahmed0/currency-api@latest/v1/currencies/kzt.json')).json(); return k => j.kzt[k.toLowerCase()]; },
@@ -1237,16 +1345,17 @@ async function updateRates(force = false) {
       if (!kzt.USD) continue;
       S.rates = { date: U.today(), kzt };
       save(); refresh();
-      if (force) toast(`Курсы обновлены: $ ${U.num(kzt.USD)} ₸`);
+      if (force) toast(`Курсы обновлены: 1 $ = ${U.num(kzt.USD)} ₸`);
       return;
     } catch { /* следующий источник */ }
   }
   if (force) toast('Не удалось загрузить курсы — проверь интернет или укажи курс в счёте вручную');
 }
 function ratesLine() {
-  const curs = [...new Set(S.accounts.filter(a => !F.isFamily(a)).map(F.accCur).filter(c => c !== 'KZT'))];
+  const curs = [...new Set(S.accounts.filter(a => !F.isFamily(a)).map(F.accCur).filter(c => c !== F.base(S)))];
   if (!curs.length) return '';
-  return `<div class="row li small"><span>💱 ${curs.map(c => `${F.CURRENCIES[c]} ${F.rate(S, c) ? U.num(F.rate(S, c)) + ' ₸' : '—'}`).join(' · ')}${S.rates?.date ? ` <span class="muted">· ${U.fmtDate(S.rates.date)}</span>` : ''}</span><button class="btn-mini" data-a="rates-update">Обновить</button></div>`;
+  const fr = v => v >= 10 ? U.num(v) : String(Math.round(v * 10000) / 10000).replace('.', ',');
+  return `<div class="row li small"><span>💱 ${curs.map(c => `1 ${F.curSym(c)} = ${F.rate(S, c) ? fr(F.rate(S, c)) + ' ' + U.curSym() : 'нет курса'}`).join(' · ')}${S.rates?.date ? ` <span class="muted">· ${U.fmtDate(S.rates.date)}</span>` : ''}</span><button class="btn-mini" data-a="rates-update">Обновить</button></div>`;
 }
 
 // ============ Google Диск ============
@@ -1463,7 +1572,7 @@ function openPersonDebtForm(d = null, preset = {}) {
     <div class="seg">${[['they_owe', 'Дал в долг'], ['i_owe', 'Взял в долг']].map(([v, l]) => `<label><input type="radio" name="dir" value="${v}" ${x.dir === v ? 'checked' : ''}><span>${l}</span></label>`).join('')}</div>
     <label class="field"><span class="lbl">Кто</span><input name="name" list="pnames" value="${esc(x.name)}" placeholder="Имя" required></label>
     <datalist id="pnames">${names.map(n => `<option value="${esc(n)}">`).join('')}</datalist>
-    <div class="amount-in"><input name="amount" inputmode="decimal" value="${x.amount || ''}" placeholder="0"><span>₸</span></div>
+    <div class="amount-in"><input name="amount" inputmode="decimal" value="${x.amount || ''}" placeholder="0"><span>${U.curSym()}</span></div>
     <div class="row2"><label class="field"><span class="lbl">Когда</span><input type="date" name="date" value="${x.date}"></label>
     <label class="field"><span class="lbl">Вернуть до (необязательно)</span><input type="date" name="due" value="${x.due || ''}"></label></div>
     <label class="field"><span class="lbl">Заметка</span><input name="note" value="${esc(x.note || '')}" placeholder="за что, как договорились"></label>
@@ -1495,7 +1604,7 @@ function openPersonDebtForm(d = null, preset = {}) {
             const t = S.transactions.find(y => y.id === preset.linkTx);
             if (t) { t.categoryId = dir === 'they_owe' ? 'lend_out' : 'borrow_in'; t.debtId = debt.id; debt.txId = t.id; }
           } else if (fc(f, 'move')) {
-            const t = { id: U.uid(), type: dir === 'they_owe' ? 'expense' : 'income', amount, categoryId: dir === 'they_owe' ? 'lend_out' : 'borrow_in', accountId: fv(f, 'acc') || S.settings.defaultAccount, date: data.date, note: (dir === 'they_owe' ? 'В долг: ' : 'Взял в долг: ') + name, source: 'manual', debtId: debt.id, created: Date.now() };
+            const t = { id: U.uid(), type: dir === 'they_owe' ? 'expense' : 'income', amount: F.toAccAmount(S, fv(f, 'acc') || S.settings.defaultAccount, amount), categoryId: dir === 'they_owe' ? 'lend_out' : 'borrow_in', accountId: fv(f, 'acc') || S.settings.defaultAccount, date: data.date, note: (dir === 'they_owe' ? 'В долг: ' : 'Взял в долг: ') + name, source: 'manual', debtId: debt.id, created: Date.now() };
             S.transactions.push(t); debt.txId = t.id;
           }
           S.people.push(debt);
@@ -1530,7 +1639,7 @@ function openRepay(id) {
   const left = F.personLeft(d);
   const html = `<form class="form" id="rpf">
     <p class="small muted">${d.dir === 'they_owe' ? `${esc(d.name)} возвращает` : `Ты возвращаешь ${esc(d.name)}`} · осталось ${money(left)}</p>
-    <div class="amount-in"><input name="amount" inputmode="decimal" value="${Math.round(left * 100) / 100}"><span>₸</span></div>
+    <div class="amount-in"><input name="amount" inputmode="decimal" value="${Math.round(left * 100) / 100}"><span>${U.curSym()}</span></div>
     <label class="field"><span class="lbl">Дата</span><input type="date" name="date" value="${U.today()}"></label>
     <label class="check"><input type="checkbox" name="move" checked><span>Записать движение денег по счёту</span></label>
     <div class="field" id="racc"><span class="lbl">Счёт</span>${accChips('acc', 'kaspi')}</div>
@@ -1545,7 +1654,7 @@ function openRepay(id) {
         if (!(amount > 0)) { toast('Введи сумму'); return; }
         const pay = { id: U.uid(), date: fv(f, 'date') || U.today(), amount };
         if (fc(f, 'move')) {
-          const t = { id: U.uid(), type: d.dir === 'they_owe' ? 'income' : 'expense', amount, categoryId: d.dir === 'they_owe' ? 'lend_back' : 'repay_out', accountId: fv(f, 'acc') || 'kaspi', date: pay.date, note: (d.dir === 'they_owe' ? 'Вернул(а) долг: ' : 'Вернул долг: ') + d.name, source: 'manual', debtId: d.id, created: Date.now() };
+          const t = { id: U.uid(), type: d.dir === 'they_owe' ? 'income' : 'expense', amount: F.toAccAmount(S, fv(f, 'acc') || 'kaspi', amount), categoryId: d.dir === 'they_owe' ? 'lend_back' : 'repay_out', accountId: fv(f, 'acc') || 'kaspi', date: pay.date, note: (d.dir === 'they_owe' ? 'Вернул(а) долг: ' : 'Вернул долг: ') + d.name, source: 'manual', debtId: d.id, created: Date.now() };
           S.transactions.push(t); pay.txId = t.id;
         }
         (d.payments ||= []).push(pay);
@@ -1664,7 +1773,7 @@ function openTxForm(tx = null, preset = {}) {
   let pickedCat = !!t.categoryId;
   const html = `<form class="form" id="txf" autocomplete="off">
     <div class="seg">${[['expense', 'Расход'], ['income', 'Доход'], ['transfer', 'Перевод']].map(([v, l]) => `<label><input type="radio" name="type" value="${v}" ${t.type === v ? 'checked' : ''}><span>${l}</span></label>`).join('')}</div>
-    <div class="amount-in"><input name="amount" inputmode="decimal" placeholder="0" value="${t.amount ? String(t.amount) : ''}"><span>₸</span></div>
+    <div class="amount-in"><input name="amount" inputmode="decimal" placeholder="0" value="${t.amount ? String(t.amount) : ''}"><span>${U.curSym()}</span></div>
     <div class="small muted center" id="hours"></div>
     <label class="field"><span class="lbl">Где / что</span><input name="note" value="${esc(t.note || t.merchant || '')}" placeholder="Magnum, такси домой, зарплата…"></label>
     <div id="catwrap"></div>
@@ -1745,7 +1854,7 @@ function openTxForm(tx = null, preset = {}) {
         if (obj.items) $$('[data-item]', root).forEach(s => { obj.items[+s.dataset.item].categoryId = s.value; });
         // валютный счёт: запоминаем курс на момент операции, чтобы история не «плыла» вместе с курсом
         const fa = F.acc(S, accountId), ta = F.acc(S, obj.toAccountId);
-        if (F.accCur(fa) !== 'KZT') obj.fx = tx?.fx && tx.accountId === accountId ? tx.fx : F.accRate(S, fa) || undefined; else delete obj.fx;
+        if (F.accCur(fa) !== F.base(S)) { const keep = tx?.fx && tx.accountId === accountId && (tx.fxBase || 'KZT') === F.base(S); obj.fx = keep ? tx.fx : F.accRate(S, fa) || undefined; obj.fxBase = F.base(S); } else { delete obj.fx; delete obj.fxBase; }
         if (ty === 'transfer' && ta && F.accCur(ta) !== F.accCur(fa)) {
           const ta2 = U.parseAmount(fv(f, 'toAmount'));
           const r1 = F.accRate(S, fa), r2 = F.accRate(S, ta);
@@ -1809,7 +1918,7 @@ function openEventForm(ev = null, preset = {}) {
   const html = `<form class="form" id="evf" autocomplete="off">
     <div class="seg">${[['expense', 'Платёж'], ['income', 'Поступление']].map(([v, l]) => `<label><input type="radio" name="type" value="${v}" ${e.type === v ? 'checked' : ''}><span>${l}</span></label>`).join('')}</div>
     <label class="field"><span class="lbl">Название</span><input name="title" value="${esc(e.title)}" placeholder="Коммуналка, интернет, зарплата…" required></label>
-    <div class="row2"><label class="field"><span class="lbl">Сумма, ₸</span><input name="amount" inputmode="decimal" value="${e.amount || ''}" placeholder="0"></label>
+    <div class="row2"><label class="field"><span class="lbl">Сумма, ${U.curSym()}</span><input name="amount" inputmode="decimal" value="${e.amount || ''}" placeholder="0"></label>
     <label class="field"><span class="lbl">Дата</span><input type="date" name="date" value="${e.date}"></label></div>
     <label class="toggle"><input type="checkbox" name="recurring" ${e.recurring ? 'checked' : ''}><span class="tg"></span><span><b>🔁 На постоянку</b><br><span class="small muted">повторять каждый месяц в этот день</span></span></label>
     <label class="field" id="monthsw"><span class="lbl">Сколько раз (пусто — бессрочно)</span><input name="months" inputmode="numeric" value="${e.months || ''}" placeholder="например 12 — для кредита или рассрочки"></label>
@@ -1909,7 +2018,7 @@ function openPay(evId, ym) {
   const o = F.eventOcc(ev, ym);
   const inc = ev.type === 'income';
   const html = `<form class="form" id="payf">
-    <div class="amount-in"><input name="amount" inputmode="decimal" value="${ev.amount}"><span>₸</span></div>
+    <div class="amount-in"><input name="amount" inputmode="decimal" value="${ev.amount}"><span>${U.curSym()}</span></div>
     <div class="field"><span class="lbl">${inc ? 'На счёт' : 'Со счёта'}</span>${accChips('acc', ev.accountId)}</div>
     <label class="field"><span class="lbl">Дата</span><input type="date" name="date" value="${o.date < U.today() || o.date > U.today() ? U.today() : o.date}"></label>
     ${ev.recurring ? '<label class="check"><input type="checkbox" name="upd"> Запомнить эту сумму на следующие месяцы</label>' : ''}
@@ -1929,13 +2038,10 @@ function openPay(evId, ym) {
   });
 }
 function markPaid(ev, ym, amount, accountId, date) {
-  const tx = { id: U.uid(), type: ev.type, amount, categoryId: ev.categoryId, accountId, date, note: ev.title, source: 'calendar', eventId: ev.id, created: Date.now() };
+  const tx = { id: U.uid(), type: ev.type, amount: F.toAccAmount(S, accountId, amount), categoryId: ev.categoryId, accountId, date, note: ev.title, source: 'calendar', eventId: ev.id, created: Date.now() };
   S.transactions.push(tx);
   (ev.paid ||= {})[ym] = tx.id;
-  if (ev.debtId) {
-    const d = S.debts.find(x => x.id === ev.debtId);
-    if (d) { const interest = d.balance * (d.rate || 0) / 1200; d.balance = Math.max(0, Math.round(d.balance - Math.max(0, amount - interest))); }
-  }
+  if (ev.debtId) reduceLoan(S.debts.find(x => x.id === ev.debtId), amount, date);
   return tx;
 }
 
@@ -1947,10 +2053,10 @@ function openGoalForm(g = null, preset = {}) {
   const html = `<form class="form" id="gf" autocomplete="off">
     <div class="chips wrap">${icons.map(i => `<label class="pill emoji"><input type="radio" name="icon" value="${i}" ${x.icon === i ? 'checked' : ''}><span>${i}</span></label>`).join('')}</div>
     <label class="field"><span class="lbl">Название</span><input name="name" value="${esc(x.name)}" placeholder="Машина, отпуск, подушка…" required></label>
-    <div class="row2"><label class="field"><span class="lbl">Нужно, ₸</span><input name="target" inputmode="decimal" value="${x.target || ''}"></label>
-    <label class="field"><span class="lbl">Уже есть, ₸</span><input name="saved" inputmode="decimal" value="${x.saved || ''}"></label></div>
+    <div class="row2"><label class="field"><span class="lbl">Нужно, ${U.curSym()}</span><input name="target" inputmode="decimal" value="${x.target || ''}"></label>
+    <label class="field"><span class="lbl">Уже есть, ${U.curSym()}</span><input name="saved" inputmode="decimal" value="${x.saved || ''}"></label></div>
     <div class="row2"><label class="field"><span class="lbl">К какой дате</span><input type="date" name="deadline" value="${x.deadline || ''}"></label>
-    <label class="field"><span class="lbl">или ₸ в месяц</span><input name="monthly" inputmode="decimal" value="${x.monthly || ''}"></label></div>
+    <label class="field"><span class="lbl">или ${U.curSym()} в месяц</span><input name="monthly" inputmode="decimal" value="${x.monthly || ''}"></label></div>
     <div class="small muted" id="gcalc"></div>
     <div class="actions">${!isNew ? '<button type="button" class="btn ghost danger" data-del>Удалить</button>' : ''}<button class="btn primary grow">Сохранить</button></div></form>`;
   sheet(html, {
@@ -2005,7 +2111,7 @@ function openGoal(id) {
 }
 function openGoalMove(g, sign) {
   const p = F.goalPlan(g);
-  const html = `<form class="form" id="gmf"><div class="amount-in"><input name="amount" inputmode="decimal" value="${sign > 0 && p.perMonth ? Math.round(p.perMonth) : ''}" placeholder="0"><span>₸</span></div>
+  const html = `<form class="form" id="gmf"><div class="amount-in"><input name="amount" inputmode="decimal" value="${sign > 0 && p.perMonth ? Math.round(p.perMonth) : ''}" placeholder="0"><span>${U.curSym()}</span></div>
     <label class="check"><input type="checkbox" name="tx" checked> ${sign > 0 ? 'Списать со счёта (перевод в накопления)' : 'Вернуть на счёт'}</label>
     <div class="field"><span class="lbl">Счёт</span>${accChips('acc', 'kaspi')}</div>
     <button class="btn primary block">${sign > 0 ? 'Пополнить' : 'Снять'}</button></form>`;
@@ -2034,9 +2140,9 @@ function openDebtForm(d = null) {
   const x = d || { name: '', balance: '', rate: '', minPayment: '', payDay: '' };
   const html = `<form class="form" id="df" autocomplete="off">
     <label class="field"><span class="lbl">Название</span><input name="name" value="${esc(x.name)}" placeholder="Кредит наличными, Kaspi Red, рассрочка на телефон" required></label>
-    <div class="row2"><label class="field"><span class="lbl">Остаток долга, ₸</span><input name="balance" inputmode="decimal" value="${x.balance || ''}"></label>
+    <div class="row2"><label class="field"><span class="lbl">Остаток долга, ${U.curSym()}</span><input name="balance" inputmode="decimal" value="${x.balance || ''}"></label>
     <label class="field"><span class="lbl">Ставка, % годовых</span><input name="rate" inputmode="decimal" value="${x.rate ?? ''}" placeholder="0 для рассрочки"></label></div>
-    <div class="row2"><label class="field"><span class="lbl">Платёж в месяц, ₸</span><input name="minPayment" inputmode="decimal" value="${x.minPayment || ''}"></label>
+    <div class="row2"><label class="field"><span class="lbl">Платёж в месяц, ${U.curSym()}</span><input name="minPayment" inputmode="decimal" value="${x.minPayment || ''}"></label>
     <label class="field"><span class="lbl">День платежа</span><input name="payDay" inputmode="numeric" value="${x.payDay || ''}"></label></div>
     <p class="small muted">Ставку бери ГЭСВ из договора — это реальная годовая цена кредита.</p>
     <div class="actions">${!isNew ? '<button type="button" class="btn ghost danger" data-del>Удалить</button>' : ''}<button class="btn primary grow">Сохранить</button></div></form>`;
@@ -2073,16 +2179,16 @@ function debtsToCalendar() {
 // ----- Счета и категории -----
 function openAccForm(a = null, preset = {}) {
   const isNew = !a;
-  const x = a || { name: '', icon: '💳', kind: 'card', currency: 'KZT', ...preset };
+  const x = a || { name: '', icon: '💳', kind: 'card', currency: F.base(S), ...preset };
   const bal = a ? F.accountBalance(S, a) : 0;
   const cur = F.accCur(x);
   const html = `<form class="form" id="af" autocomplete="off">
     <div class="seg">${[['card', '💳 Карта'], ['cash', '💵 Наличные'], ['deposit', '🐷 Копилка']].map(([v, l]) => `<label><input type="radio" name="kind" value="${v}" ${(x.kind || 'card') === v ? 'checked' : ''}><span>${l}</span></label>`).join('')}</div>
     <div class="row2"><label class="field" style="max-width:90px"><span class="lbl">Значок</span><input name="icon" value="${esc(x.icon)}" maxlength="4" class="center"></label>
     <label class="field"><span class="lbl">Название</span><input name="name" value="${esc(x.name)}" placeholder="Halyk, Kaspi Депозит, сейф…" required></label></div>
-    <div class="row2"><label class="field"><span class="lbl">Остаток сейчас</span><input name="bal" inputmode="decimal" value="${Math.round(bal * 100) / 100}"></label>
+    <div class="row2"><label class="field"><span class="lbl">Остаток (в валюте счёта)</span><input name="bal" inputmode="decimal" value="${Math.round(bal * 100) / 100}"></label>
     <label class="field" style="max-width:120px"><span class="lbl">Валюта</span><select name="currency">${Object.entries(F.CURRENCIES).map(([c, sym]) => `<option value="${c}" ${c === cur ? 'selected' : ''}>${c} ${sym}</option>`).join('')}</select></label></div>
-    <div id="fxwrap" ${cur === 'KZT' ? 'hidden' : ''}><label class="field"><span class="lbl">Курс: сколько ₸ за 1 единицу (пусто — по курсу из интернета)</span><input name="fx" inputmode="decimal" value="${x.fx || ''}" placeholder="${F.rate(S, cur) ? Math.round(F.rate(S, cur) * 100) / 100 : 'загрузится сам'}"></label></div>
+    <div id="fxwrap" ${cur === F.base(S) ? 'hidden' : ''}><label class="field"><span class="lbl">Курс: сколько ${U.curSym()} за 1 единицу (пусто — по курсу из интернета)</span><input name="fx" inputmode="decimal" value="${x.fx || ''}" placeholder="${F.rate(S, cur) ? Math.round(F.rate(S, cur) * 100) / 100 : 'загрузится сам'}"></label></div>
     <div id="depwrap" ${x.kind === 'deposit' ? '' : 'hidden'}>
       <label class="field"><span class="lbl">Ставка, % годовых (для расчёта процентов)</span><input name="rate" inputmode="decimal" value="${x.rate || ''}" placeholder="например, 14"></label>
       <p class="small muted">Пополнения копилки считаются накоплениями, а не тратами. В «Можно тратить» копилка не входит. Уведомления Kaspi «Пополнение депозита» запишутся переводом в копилку сами.</p>
@@ -2098,7 +2204,7 @@ function openAccForm(a = null, preset = {}) {
         $('#depwrap', r).hidden = k !== 'deposit';
         if (isNew && ['💳', '💵', '🐷'].includes(f.elements.icon.value)) f.elements.icon.value = { card: '💳', cash: '💵', deposit: '🐷' }[k];
       });
-      f.elements.currency.onchange = () => { $('#fxwrap', r).hidden = f.elements.currency.value === 'KZT'; if (f.elements.currency.value !== 'KZT') updateRates(); };
+      f.elements.currency.onchange = () => { $('#fxwrap', r).hidden = f.elements.currency.value === F.base(S); if (f.elements.currency.value !== F.base(S)) updateRates(); };
       $('[data-del]', r)?.addEventListener('click', async () => {
         if (S.transactions.some(t => t.accountId === a.id || t.toAccountId === a.id)) { toast('По счёту есть операции — его можно только скрыть'); return; }
         if (await ask('Удалить счёт?', esc(a.name), 'Удалить', true)) { S.accounts = S.accounts.filter(y => y.id !== a.id); close(); commit('Удалено'); }
@@ -2112,15 +2218,15 @@ function openAccForm(a = null, preset = {}) {
         if (isNew) { obj = { id: U.uid(), name, icon: fv(f, 'icon') || '💳', anchor: { amount: 0, date: '2000-01-01', ts: 0 } }; S.accounts.push(obj); }
         obj.name = name; obj.icon = fv(f, 'icon') || obj.icon; if (a) obj.hidden = fc(f, 'hidden');
         obj.kind = fv(f, 'kind') || 'card';
-        obj.currency = f.elements.currency.value || 'KZT';
+        obj.currency = f.elements.currency.value || F.base(S);
         const fx = U.parseAmount(fv(f, 'fx'));
-        if (obj.currency !== 'KZT' && fx > 0) obj.fx = fx; else delete obj.fx;
+        if (obj.currency !== F.base(S) && fx > 0) obj.fx = fx; else delete obj.fx;
         const rt = U.parseAmount(fv(f, 'rate'));
         if (obj.kind === 'deposit' && rt > 0) obj.rate = rt; else delete obj.rate;
         if (isNew || Math.abs(nb - bal) >= 0.01) F.setBalance(S, obj.id, nb);
         const linked = obj.kind === 'deposit' && (isNew || a.kind !== 'deposit') && !F.depositAccounts(S).some(d => d.id !== obj.id) ? linkDepositHistory(obj) : 0;
         close(); commit(linked ? `Сохранено. Переводов на депозит из истории: ${linked} — теперь это накопления` : 'Сохранено');
-        if (obj.currency !== 'KZT' && !obj.fx) updateRates();
+        if (obj.currency !== F.base(S) && !obj.fx) updateRates();
       };
     },
   });
@@ -2184,9 +2290,50 @@ async function importKaspiPdf(file) {
     }
     accId = dep.id;
   }
+  if (parsed.kind !== 'deposit' && !F.depositAcc(S) && parsed.rows.some(r => /депозит|копилк/i.test(`${r.op} ${r.details}`))) {
+    if (await ask('В выписке есть переводы на депозит', 'Создать копилку «Kaspi Депозит»? Тогда эти переводы будут накоплениями, а не тратами.', 'Создать')) {
+      const dep = { id: U.uid(), name: 'Kaspi Депозит', icon: '🐷', kind: 'deposit', anchor: { amount: 0, date: '2000-01-01', ts: 0 } };
+      S.accounts.push(dep); linkDepositHistory(dep);
+    }
+  }
   const txs = parsed.rows.filter(r => r.amount > 0 && validDate(r.date)).map(r => K.mapRow(S, r, accId));
   if (!txs.length) { toast('Операций не найдено'); return; }
   openImportPreview(txs, parsed.balance, accId);
+}
+// Применить раскладку одной операции из выписки
+function applyRoute(tx, r) {
+  if (r.kind === 'event') {
+    const ev = S.events.find(e => e.id === r.id);
+    if (!ev || ev.paid?.[r.ym]) return false;
+    (ev.paid ||= {})[r.ym] = tx.id;
+    tx.eventId = ev.id;
+    if (/^(other_exp|other_inc|p2p_out)$/.test(tx.categoryId) && ev.categoryId) tx.categoryId = ev.categoryId;
+    if (ev.debtId) reduceLoan(S.debts.find(d => d.id === ev.debtId), F.txKzt(S, tx), tx.date);
+    return true;
+  }
+  if (r.kind === 'debt') return reduceLoan(S.debts.find(d => d.id === r.id), F.txKzt(S, tx), tx.date, tx);
+  if (r.kind === 'person') {
+    const p = S.people.find(x => x.id === r.id);
+    if (!p) return false;
+    (p.payments ||= []).push({ id: U.uid(), date: tx.date, amount: F.txKzt(S, tx), txId: tx.id });
+    p.closed = F.personLeft(p) <= 0.5;
+    tx.categoryId = p.dir === 'i_owe' ? 'repay_out' : 'lend_back';
+    tx.debtId = p.id;
+    return true;
+  }
+  return false;
+}
+// Платёж по кредиту: остаток уменьшается на «тело» (платёж минус проценты за месяц).
+// Старые платежи (до того, как кредит внесён в приложение) остаток не трогают — он уже указан на дату внесения.
+function reduceLoan(d, amount, date, tx) {
+  if (!d) return false;
+  if (tx) { tx.loanId = d.id; if (tx.categoryId !== 'credit' && /other/.test(tx.categoryId)) tx.categoryId = 'credit'; }
+  const since = d.created ? U.ymd(new Date(d.created)) : '2000-01-01';
+  if (date < since) return true;
+  const interest = d.balance * (d.rate || 0) / 1200;
+  d.balance = Math.max(0, Math.round(d.balance - Math.max(0, amount - interest)));
+  d.lastPaid = date;
+  return true;
 }
 function pickAccount(title, list) {
   return new Promise(res => {
@@ -2200,6 +2347,7 @@ function pickAccount(title, list) {
 
 function openImportPreview(txs, balance, accId = 'kaspi') {
   K.markDuplicates(S, txs);
+  F.routeImport(S, txs);
   txs.sort((a, b) => b.date.localeCompare(a.date));
   txs.forEach(t => { t._on = !t._dup; });
   const kaspi = F.acc(S, accId);
@@ -2208,13 +2356,17 @@ function openImportPreview(txs, balance, accId = 'kaspi') {
   const nIn = txs.filter(t => t.type === 'income' || t.depositDir === 'in').length;
   const rowHtml = (t, i) => `<div class="imp ${t._on ? '' : 'off'}" data-i="${i}">
     <input type="checkbox" data-chk="${i}" ${t._on ? 'checked' : ''} aria-label="Импортировать">
-    <div class="grow min0"><div class="row"><span class="t1">${esc(t.merchant || t.op)}</span><b class="${t.type === 'income' ? 'pos' : ''}">${t.type === 'income' ? '+' : t.type === 'transfer' ? '' : '−'}${money(t.amount)}</b></div>
+    <div class="grow min0"><div class="row"><span class="t1">${esc(t.merchant || t.op)}</span><b class="${t.type === 'income' ? 'pos' : ''}">${t.type === 'income' ? '+' : t.type === 'transfer' ? '' : '−'}${F.fmtCur(t.amount, F.accCur(F.acc(S, t.accountId)))}</b></div>
     <div class="row small muted"><span>${U.fmtDate(t.date)} · ${esc(t.op || '')}${t._dup ? ` · <span class="dup">${t._dup === 'exact' ? 'уже есть' : 'возможно дубль'}</span>` : ''}</span>
-    ${t.type === 'transfer' ? `<span>${esc(F.acc(S, t.accountId)?.name || '')} → ${esc(F.acc(S, t.toAccountId)?.name || '')}</span>` : catSelect(t.type, t.categoryId, `data-cat="${i}" class="mini"`)}</div></div></div>`;
+    ${t.type === 'transfer' ? `<span>${esc(F.acc(S, t.accountId)?.name || '')} → ${esc(F.acc(S, t.toAccountId)?.name || '')}</span>` : catSelect(t.type, t.categoryId, `data-cat="${i}" class="mini"`)}</div>
+    ${t._route?.length ? `<div class="route small">${t._route.map(x => esc(x.label)).join(' · ')}</div>` : ''}</div></div>`;
   const count = () => txs.filter(t => t._on).length;
+  const rk = k => txs.filter(t => !t._dup && t._route?.some(x => x.kind === k || (k === 'dep' && /копилк/.test(x.label)) || (k === 'fx' && /💱/.test(x.label)) || (k === 'subs' && /подписк/.test(x.label)))).length;
+  const sum = [['dep', '🐷 копилка'], ['fx', '💱 валютный счёт'], ['event', '📅 платежи календаря'], ['debt', '🏦 кредиты'], ['person', '🤝 долги людям'], ['subs', '🔁 подписки']].map(([k, l]) => [l, rk(k)]).filter(x => x[1]);
   const html = `
+    ${sum.length ? `<div class="card2 small"><b>Разложу по местам:</b> ${sum.map(([l, n]) => `${l} — ${n}`).join(' · ')}</div>` : ''}
     <p class="small muted">${isDep ? `Выписка депозита «${esc(kaspi.name)}». ` : ''}Найдено ${txs.length}, из них пополнений ${nIn}. ${txs.filter(t => t._dup).length ? `Дубли сняты: ${txs.filter(t => t._dup).length} (уже есть из другой выписки или уведомления). ` : ''}${isDep ? 'Пополнения записываются переводом с карты в копилку, проценты — доходом.' : 'Проверь категории — если поменяешь у одного магазина, поменяется у всех таких же и запомнится.'}</p>
-    ${canBal ? `<label class="check"><input type="checkbox" id="setbal" checked> Обновить остаток «${esc(kaspi.name)}»: <b>${money(balance.amount)}</b> на ${U.fmtDate(balance.date)}</label>` : ''}
+    ${canBal ? `<label class="check"><input type="checkbox" id="setbal" checked> Обновить остаток «${esc(kaspi.name)}»: <b>${F.fmtCur(balance.amount, F.accCur(kaspi))}</b> на ${U.fmtDate(balance.date)}</label>` : ''}
     <div class="imp-list">${txs.map(rowHtml).join('')}</div>
     <div class="sticky-foot"><button class="btn primary block" id="impgo">Добавить ${count()}</button></div>`;
   sheet(html, {
@@ -2233,14 +2385,18 @@ function openImportPreview(txs, balance, accId = 'kaspi') {
         }
       });
       $('#impgo', r).onclick = () => {
-        const sel = txs.filter(t => t._on).map(t => { const { _on, _dup, ...rest } = t; return rest; });
+        const chosen = txs.filter(t => t._on);
+        const sel = chosen.map(t => { const { _on, _dup, _route, ...rest } = t; return rest; });
         S.transactions.push(...sel);
+        // раскладка: отметить платежи календаря, уменьшить кредиты, закрыть долги
+        let linked = 0;
+        chosen.forEach((t, i) => { for (const r of t._route || []) if (applyRoute(sel[i], r)) linked++; });
         if (canBal && $('#setbal', r)?.checked) F.setBalance(S, accId, balance.amount, balance.date);
         if (sel.length) ui.txMonth = sel[0].date.slice(0, 7);
         close();
         const rec = F.detectRecurring(S).length;
-        logEvent({ icon: isDep ? '🐷' : '📄', title: isDep ? 'Импорт выписки депозита' : 'Импорт выписки', text: `Добавлено операций: ${sel.length}`, route: isDep ? 'savings' : 'tx' });
-        commit(`Добавлено операций: ${sel.length}${rec ? `. Найдены регулярные платежи — смотри на главной` : ''}`);
+        logEvent({ icon: isDep ? '🐷' : '📄', title: isDep ? 'Импорт выписки депозита' : 'Импорт выписки', text: `Добавлено операций: ${sel.length}${linked ? `, разложено: ${linked}` : ''}`, route: isDep ? 'savings' : 'tx' });
+        commit(`Добавлено операций: ${sel.length}${linked ? `, связано с календарём, кредитами и долгами: ${linked}` : ''}${rec ? `. Найдены регулярные платежи — смотри на главной` : ''}`);
       };
     },
   });
@@ -2297,7 +2453,7 @@ function openReceiptPreview(r, qr) {
   const html = `<form class="form" id="rf" autocomplete="off">
     <div class="row2"><label class="field"><span class="lbl">Магазин</span><input name="store" value="${esc(r.store || '')}"></label>
     <label class="field"><span class="lbl">Дата</span><input type="date" name="date" value="${date}"></label></div>
-    <label class="field"><span class="lbl">Итого, ₸</span><input name="total" inputmode="decimal" value="${total}"></label>
+    <label class="field"><span class="lbl">Итого, ${U.curSym()}</span><input name="total" inputmode="decimal" value="${total}"></label>
     ${Math.abs(itemsSum - total) > 1 ? `<p class="small warn">Сумма позиций ${money(itemsSum)} не совпадает с итогом — проверь.</p>` : ''}
     ${match ? `<label class="check"><input type="checkbox" name="attach" checked> Это покупка «${esc(txTitle(match))}» от ${U.fmtDate(match.date)} — прикрепить чек к ней</label>` : ''}
     <div class="field" id="raccw"><span class="lbl">Оплата</span>${accChips('acc', accountId)}</div>
@@ -2414,8 +2570,8 @@ function onboarding() {
   const html = `<div class="center"><div class="logo big">${esc(APP[0])}</div><p><b>${esc(APP)}</b> — твои деньги под контролем: Kaspi, наличные, чеки, календарь платежей и ИИ-советник.</p><p class="small muted">Все данные хранятся только на этом телефоне.</p></div>
     <form class="form" id="obf" autocomplete="off">
       <label class="field"><span class="lbl">Как тебя зовут?</span><input name="name" placeholder="Имя"></label>
-      <div class="row2"><label class="field"><span class="lbl">Сейчас на Kaspi Gold, ₸</span><input name="kaspi" inputmode="decimal" placeholder="0"></label>
-      <label class="field"><span class="lbl">Наличными, ₸</span><input name="cash" inputmode="decimal" placeholder="0"></label></div>
+      <div class="row2"><label class="field"><span class="lbl">Сейчас на Kaspi Gold, ${U.curSym()}</span><input name="kaspi" inputmode="decimal" placeholder="0"></label>
+      <label class="field"><span class="lbl">Наличными, ${U.curSym()}</span><input name="cash" inputmode="decimal" placeholder="0"></label></div>
       <label class="field"><span class="lbl">День зарплаты (если есть)</span><input name="payday" inputmode="numeric" placeholder="например 5"></label>
       <button class="btn primary block">Начать</button>
     </form>`;
@@ -2481,6 +2637,15 @@ const A = {
     sendChat(`Сделай разбор этого отчёта: что хорошо, что тревожит, и 3 конкретных шага, что изменить в следующем периоде.\n\n${text}`);
   },
   'period-hide': el => { S.dismissed[el.dataset.key] = true; commit(); },
+  'base-cur': () => {
+    const cur = F.base(S);
+    sheet(`<div class="menu">${Object.entries(F.CURRENCIES).map(([c, sym]) => `<button data-c="${c}" class="${c === cur ? 'on' : ''}"><i>${sym}</i>${c}${c === cur ? ' ✓' : ''}</button>`).join('')}</div>
+      <p class="small muted">Суммы в бюджетах, целях, календаре, кредитах и долгах можно пересчитать по курсу.</p>`, {
+      title: 'Основная валюта', onMount(r, close) {
+        $$('[data-c]', r).forEach(b => b.onclick = async () => { close(); await changeBase(b.dataset.c); });
+      },
+    });
+  },
   'start-date': () => {
     sheet(`<form class="form" id="sdf"><p class="small muted">Дни раньше этой даты не считаются «днями без трат» и не попадают в средние. Обычно это день, с которого ты записываешь все траты (или начало загруженной выписки).</p>
       <label class="field"><span class="lbl">Учёт веду с</span><input type="date" name="d" value="${F.trackingStart(S)}" max="${U.today()}"></label>

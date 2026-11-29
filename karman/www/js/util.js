@@ -40,16 +40,30 @@ export const fmtDateRel = s => {
 };
 
 const group = v => v.toString().replace(/\B(?=(\d{3})+(?!\d))/g, ' ');
+// Символ основной валюты (меняется в настройках)
+let CUR_SYM = '₸';
+export const setCurSym = s => { CUR_SYM = s || '₸'; };
+export const curSym = () => CUR_SYM;
+// Сумма в любой валюте: «1 250 $»; копейки — только у небольших сумм в долларах, евро и т.п.
+export const moneySym = (n, sym, { sign = false } = {}) => {
+  const x = Number(n) || 0;
+  const cents = Math.abs(x) < 1000 && Math.round(x) !== Math.round(x * 100) / 100 && sym !== '₸';
+  const v = cents ? Math.round(x * 100) / 100 : Math.round(x);
+  const s = cents ? group(Math.trunc(Math.abs(v))) + ',' + String(Math.round(Math.abs(v) * 100) % 100).padStart(2, '0') : group(Math.abs(v));
+  const pre = v < 0 ? '−' : (sign && v > 0 ? '+' : '');
+  return `${pre}${s} ${sym}`;
+};
 export const money = (n, { sign = false } = {}) => {
+  if (CUR_SYM !== '₸') return moneySym(n, CUR_SYM, { sign });
   const v = Math.round(Number(n) || 0);
   const s = group(Math.abs(v));
   const pre = v < 0 ? '−' : (sign && v > 0 ? '+' : '');
-  return `${pre}${s} ₸`;
+  return `${pre}${s} ${CUR_SYM}`;
 };
 export const num = n => group(Math.round(Number(n) || 0));
 export const parseAmount = s => {
   if (typeof s === 'number') return s;
-  let t = String(s ?? '').replace(/[\s ₸тг]/g, '').replace(/−/g, '-');
+  let t = String(s ?? '').replace(/[\s ₸тг$€₽£¥]/g, '').replace(/−/g, '-');
   let mult = 1;
   if (/[кk]$/i.test(t)) { mult = 1000; t = t.slice(0, -1); }
   t = t.replace(',', '.');

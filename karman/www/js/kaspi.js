@@ -97,6 +97,20 @@ export function mapRow(S, r, accountId = 'kaspi') {
     }
     return tx;
   }
+  // покупка/продажа валюты — перевод на валютный счёт (если он есть и известен курс)
+  const fxM = low.match(/(покупк|обмен|конверт|продаж)\S*\s+(?:\S+\s+)?(?:валют|usd|доллар|eur|евро|rub|рубл)|валютн\S* сч|(usd|eur|rub)\b/i);
+  if (fxM && self && !F.isDeposit(self)) {
+    const want = /usd|доллар|\$/i.test(low) ? 'USD' : /eur|евро|€/i.test(low) ? 'EUR' : /rub|рубл|₽/i.test(low) ? 'RUB' : null;
+    const cur = F.accCur(self);
+    const fxAcc = S.accounts.find(a => !F.isFamily(a) && !a.hidden && F.accCur(a) !== cur && (!want || F.accCur(a) === want));
+    const r1 = F.accRate(S, self), r2 = fxAcc ? F.accRate(S, fxAcc) : 0;
+    if (fxAcc && r1 && r2) {
+      const other = Math.round(Math.abs(r.amount) * r1 / r2 * 100) / 100;
+      if (r.sign < 0) Object.assign(tx, { type: 'transfer', categoryId: null, toAccountId: fxAcc.id, toAmount: other, merchant: `Покупка валюты → ${fxAcc.name}` });
+      else Object.assign(tx, { type: 'transfer', categoryId: null, accountId: fxAcc.id, amount: other, toAccountId: accountId, toAmount: Math.abs(r.amount), merchant: `Продажа валюты ← ${fxAcc.name}` });
+      return tx;
+    }
+  }
   const deposit = /депозит|копилк/i.test(d + ' ' + r.op);
   const dep = deposit ? F.depositAcc(S) : null;
   if (dep && /вознагражд|начислен|процент/i.test(low) && r.sign > 0) {
@@ -125,6 +139,7 @@ export function mapRow(S, r, accountId = 'kaspi') {
     if (rule && F.cat(S, rule)?.type === 'expense') tx.categoryId = rule;
     else if (deposit) tx.categoryId = 'savings';
     else if (/kaspi red|рассрочк|кредит|погашени/i.test(low)) tx.categoryId = 'credit';
+    else if (F.SUB_RE.test(d)) tx.categoryId = 'subs';
     else if (/перевод/i.test(r.op)) tx.categoryId = 'p2p_out';
     else tx.categoryId = F.guessCategory(S, d || low, 'expense');
   }

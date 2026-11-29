@@ -111,20 +111,32 @@ export function accountBalance(S, a) {
 // ---------- Валюты ----------
 export const CURRENCIES = { KZT: '₸', USD: '$', EUR: '€', RUB: '₽', KGS: 'сом', UZS: 'сўм', CNY: '¥', GBP: '£', TRY: '₺', AED: 'AED' };
 export const accCur = a => a?.currency || 'KZT';
-// Сколько тенге за 1 единицу валюты (свой курс счёта важнее общего)
+// Основная валюта: в ней считаются итоги, бюджеты, цели, календарь, кредиты
+export const base = S => S?.settings?.baseCurrency || 'KZT';
+export const curSym = c => CURRENCIES[c] || c;
+const kztPer = (S, c) => c === 'KZT' ? 1 : (S.rates?.kzt?.[c] || 0);
+// Сколько единиц основной валюты за 1 единицу cur (свой курс счёта важнее общего)
 export function rate(S, cur, a = null) {
-  if (!cur || cur === 'KZT') return 1;
+  const b = base(S);
+  if (!cur || cur === b) return 1;
   if (a?.fx > 0) return a.fx;
-  return S.rates?.kzt?.[cur] || 0;
+  const k = kztPer(S, cur), kb = kztPer(S, b);
+  return k && kb ? k / kb : 0;
 }
 export const accRate = (S, a) => rate(S, accCur(a), a);
+// Сумма операции в основной валюте (курс на день операции, если он сохранён для этой же основной валюты)
 export function txKzt(S, tx, amount = tx.amount) {
   const a = acc(S, tx.accountId);
-  if (accCur(a) === 'KZT') return amount;
-  return amount * (tx.fx || accRate(S, a));
+  if (accCur(a) === base(S)) return amount;
+  const fx = tx.fx && (tx.fxBase || 'KZT') === base(S) ? tx.fx : accRate(S, a);
+  return amount * fx;
 }
-export const fmtCur = (n, cur = 'KZT') => cur === 'KZT' ? U.money(n) : U.money(n).replace(' ₸', ' ' + (CURRENCIES[cur] || cur));
+export const txBase = txKzt;
+// Сумма в основной валюте → в валюте счёта (операции из календаря, долгов, ИИ)
+export const toAccAmount = (S, accId, amount) => { const r = accRate(S, acc(S, accId)); return r && r !== 1 ? Math.round(amount / r * 100) / 100 : amount; };
+export const fmtCur = (n, cur) => (!cur || cur === 'KZT') && U.curSym() === '₸' ? U.money(n) : U.moneySym(n, curSym(cur || 'KZT'));
 export const accKzt = (S, a) => accountBalance(S, a) * accRate(S, a);
+export const accBase = accKzt;
 
 // ---------- Виды счетов ----------
 // kind: card | cash | deposit (копилка, депозит) | family (операции семьи — не влияют на мой баланс)
@@ -214,9 +226,17 @@ export function rangeStats(S, from, to, opts = {}) {
       r.byAcc[tx.accountId] = (r.byAcc[tx.accountId] || 0) + spent;
     }
   }
-  r.groups.save = Math.max(0, r.groups.save);
+  r.groups.save = Math.max(0, r.savings);
   r.top = r.txs.filter(t => t.type === 'expense' && cat(S, t.categoryId)?.group !== 'save').sort((a, b) => txKzt(S, b) - txKzt(S, a)).slice(0, 5);
   return r;
+}
+export function txSpend(S, tx) {
+  if (tx.type !== 'expense' || isFamily(acc(S, tx.accountId))) return 0;
+  const share = tx.sharedOut > 0 && tx.amount > 0 ? Math.max(0, tx.amount - tx.sharedOut) / tx.amount : 1;
+  const fx = txKzt(S, tx, 1);
+  let v = 0;
+  for (const [cid, x] of Object.entries(txSplit(S, tx))) { const c = cat(S, cid) || cat(S, tx.categoryId); if (!c?.excluded && c?.group !== 'save') v += x * share * fx; }
+  return v;
 }
 export const monthStats = (S, ym, opts) => ({ ...rangeStats(S, ym + '-01', ym + '-31', opts), ym });
 
@@ -276,12 +296,13 @@ export function report(S, kind, date) {
       if (cafeN >= 3) ins.push(`Кафе и доставка: ${cafeN} ${U.plural(cafeN, 'раз', 'раза', 'раз')} на ${U.money(st.byCat.cafe || 0)}.`);
     }
     if (current && kind !== 'day' && elapsed < p.days && st.spending > 0) {
-      const forecast = st.spending / elapsed * p.days;
+      const forecast = st.spending / elapsed * ds.days.filter(x => !x.before).length;
       ins.push(`Прогноз до конца ${kind === 'week' ? 'недели' : 'месяца'}: около ${U.money(forecast)}${prev.spending ? ` (${kind === 'week' ? 'прошлая неделя' : 'прошлый месяц'} — ${U.money(prev.spending)})` : ''}.`);
     }
     if (st.income > 0) {
       const left = st.income - st.spending - st.savings;
-      ins.push(left >= 0 ? `Остаток периода: +${U.money(left)}, отложено ${Math.round(st.savings / st.income * 100)}% дохода.` : `Потрачено больше, чем пришло, на ${U.money(-left)}.`);
+      const sv = st.savings >= 0 ? `отложено ${Math.round(st.savings / st.income * 100)}% дохода` : `из копилки взято ${U.money(-st.savings)}`;
+      ins.push(left >= 0 ? `Остаток периода: +${U.money(left)}, ${sv}.` : `Потрачено и отложено больше, чем пришло, на ${U.money(-left)}.`);
     }
   }
 
@@ -530,19 +551,19 @@ export function tips(S) {
       if (savePct < 10) out.push({ lvl: 'info', icon: '🐷', title: 'Откладывай хотя бы 10%', text: `Сейчас откладывается ${Math.round(savePct)}% дохода. 10% — это ${U.money(avg.income * 0.1)} в месяц. Лучше переводить в день зарплаты, а не «что останется».` });
     }
     const cafe = avg.byCat.cafe || 0;
-    if (avg.income > 0 && cafe > avg.income * 0.12) out.push({ lvl: 'info', icon: '🍔', title: 'Кафе и доставка', text: `${U.money(cafe)} в месяц, это ${U.money(cafe * 12)} в год. Если готовить дома хотя бы половину раз — сэкономишь около ${U.money(cafe * 6)} за год.` });
+    if (avg.income > 0 && cafe > avg.income * 0.12) out.push({ lvl: 'info', icon: '🍔', title: 'Кафе и доставка', text: `${U.money(cafe)} в месяц — это ${U.money(cafe * 12)} в год (${Math.round(cafe / avg.income * 100)}% дохода). Замени половину заказов домашней едой: продукты обойдутся в разы дешевле доставки.` });
   }
 
   const fund = S.goals.find(g => /подушк|резерв|запас|на черный/i.test(g.name));
-  const spend = avg?.spending || st.spending;
+  // нет полных месяцев — оцениваем месяц по уже прошедшим дням текущего
+  const spend = avg?.spending || (dayOfMonth >= 7 ? st.spending / dayOfMonth * 30.4 : 0);
   if (!fund && spend > 0) {
     out.push({ lvl: 'info', icon: '🛟', title: 'Заведи подушку безопасности', text: `Запас на 3–6 месяцев жизни: ${U.money(spend * 3)}–${U.money(spend * 6)}. Спасает от новых кредитов, если что-то случится.`, action: { label: 'Создать цель', a: 'goal-fund' } });
   }
 
-  const recurring = detectRecurring(S);
-  const subsEvents = S.events.filter(e => e.recurring && e.categoryId === 'subs' && e.type === 'expense');
-  const subsSum = U.sum(subsEvents, e => e.amount) + U.sum(recurring.filter(r => r.categoryId === 'subs'), r => r.amount);
-  if (subsSum > 0) out.push({ lvl: 'info', icon: '🔁', title: 'Подписки', text: `${U.money(subsSum)} в месяц = ${U.money(subsSum * 12)} в год. Отмени те, которыми не пользовался последний месяц.` });
+  const sb = subscriptions(S);
+  const subsSum = sb.monthly + U.sum(sb.found, r => r.amount);
+  if (subsSum > 0) out.push({ lvl: 'info', icon: '🔁', title: 'Подписки', text: `${U.money(subsSum)} в месяц = ${U.money(subsSum * 12)} в год. Отмени те, которыми не пользовался последний месяц.`, action: { label: 'Открыть', a: 'go', to: 'subs' } });
 
   const paidDebts = S.debts.filter(d => d.balance > 0);
   if (paidDebts.length && paidDebts.some(d => d.rate > 0)) {
@@ -730,7 +751,7 @@ export function alerts(S) {
 
 
 // ---------- Подписки ----------
-const SUB_RE = /(подписк|yandex|яндекс плюс|кинопоиск|netflix|spotify|apple|icloud|google one|youtube|chatgpt|openai|telegram premium|ivi|okko|start|kion|megogo|steam|playstation|xbox|boosty|patreon|vk музыка|boom)/i;
+export const SUB_RE = /(подписк|yandex|яндекс плюс|кинопоиск|netflix|spotify|apple|icloud|google one|youtube|chatgpt|openai|telegram premium|ivi|okko|start|kion|megogo|steam|playstation|xbox|boosty|patreon|vk музыка|boom)/i;
 export const isSubscription = (S, ev) => ev.type === 'expense' && ev.recurring && (ev.sub || ev.categoryId === 'subs' || SUB_RE.test(ev.title || ''));
 export function subscriptions(S) {
   const t = U.today();
@@ -910,4 +931,54 @@ export function usualByCat(S, ym) {
   const out = {};
   for (const [c, v] of Object.entries(avg.byCat)) out[c] = v * k;
   return { byCat: out, spending: avg.spending * k, k, months: avg.months };
+}
+
+
+// ---------- Раскладка выписки по счетам, календарю, кредитам и долгам ----------
+const words = s => String(s || '').toLowerCase().replace(/[^a-zа-яё0-9 ]/gi, ' ').split(/\s+/).filter(w => w.length >= 3 && !/^(kaspi|оплата|платеж|платёж|перевод|покупка|покупки|переводы|платежи|ип|тоо|ооо)$/.test(w));
+const nameMatch = (a, b) => { const A = words(a), B = words(b); return A.some(w => B.some(x => x.startsWith(w.slice(0, 5)) || w.startsWith(x.slice(0, 5)))); };
+const createdYmd = x => x?.created ? U.ymd(new Date(x.created)) : '2000-01-01';
+// Для каждой новой операции: куда она ещё «ложится». t._route = [{ kind, label, ... }]
+export function routeImport(S, txs) {
+  const used = new Set();
+  for (const t of txs) {
+    t._route = [];
+    if (t._dup) continue;
+    const ta = acc(S, t.accountId), to = acc(S, t.toAccountId);
+    if (t.type === 'transfer') {
+      if (isDeposit(to)) t._route.push({ kind: 'info', label: `🐷 в копилку «${to.name}»` });
+      else if (isDeposit(ta)) t._route.push({ kind: 'info', label: `🐷 из копилки «${ta.name}»` });
+      else if (to && accCur(to) !== accCur(ta)) t._route.push({ kind: 'info', label: `💱 на счёт «${to.name}»: ${fmtCur(t.toAmount, accCur(to))}` });
+      else if (to) t._route.push({ kind: 'info', label: `↪ на «${to.name}»` });
+      continue;
+    }
+    const v = txKzt(S, t);
+    // 1) платёж или поступление из календаря (подписки, коммуналка, кредит, зарплата)
+    const occ = occurrencesBetween(S, U.addDays(t.date, -7), U.addDays(t.date, 7))
+      .filter(o => isOpen(o) && o.ev.type === t.type && !used.has(o.ev.id + o.ym) && Math.abs(o.ev.amount - v) <= Math.max(50, o.ev.amount * 0.03));
+    const score = o => (nameMatch(o.ev.title, `${t.merchant} ${t.note}`) ? 4 : 0) + (o.ev.categoryId === t.categoryId ? 2 : 0) + (Math.abs(o.ev.amount - v) < 1 ? 1 : 0) - Math.abs(U.daysBetween(o.date, t.date)) / 10;
+    const best = occ.filter(o => score(o) >= 1 || occ.length === 1).sort((a, b) => score(b) - score(a))[0];
+    if (best) {
+      used.add(best.ev.id + best.ym);
+      t._route.push({ kind: 'event', id: best.ev.id, ym: best.ym, label: `📅 ${t.type === 'income' ? 'поступление' : 'платёж'} «${best.ev.title}» за ${U.fmtMonth(best.ym).toLowerCase()} — отмечу` });
+      const d = best.ev.debtId && S.debts.find(x => x.id === best.ev.debtId);
+      if (d) t._route.push({ kind: 'info', label: `🏦 уменьшу остаток «${d.name}»` });
+      continue;
+    }
+    // 2) кредит без календаря
+    if (t.type === 'expense' && (t.categoryId === 'credit' || /кредит|рассрочк|kaspi red|погашени|займ/i.test(`${t.merchant} ${t.op}`))) {
+      const open = S.debts.filter(d => d.balance > 0 && t.date >= createdYmd(d));
+      const d = open.find(x => nameMatch(x.name, `${t.merchant} ${t.note}`)) || (open.length === 1 ? open[0] : null);
+      if (d) { t._route.push({ kind: 'debt', id: d.id, label: `🏦 платёж по «${d.name}» — уменьшу остаток` }); continue; }
+    }
+    // 3) долг другу / от друга
+    if (/p2p_out|p2p_in|other_inc|other_exp/.test(t.categoryId || '')) {
+      const dir = t.type === 'expense' ? 'i_owe' : 'they_owe';
+      const p = (S.people || []).find(x => x.dir === dir && personOpen(x) && t.date >= x.date && v <= personLeft(x) + 1 && nameMatch(x.name, `${t.merchant} ${t.note}`));
+      if (p && !used.has('p' + p.id)) { used.add('p' + p.id); t._route.push({ kind: 'person', id: p.id, label: `🤝 ${dir === 'i_owe' ? 'возврат долга' : 'вернул(а) долг'}: ${p.name}` }); continue; }
+    }
+    if (t.categoryId === 'subs') t._route.push({ kind: 'info', label: '🔁 подписка' });
+    else if (t.categoryId === 'interest') t._route.push({ kind: 'info', label: '📈 проценты по депозиту' });
+  }
+  return txs;
 }

@@ -263,7 +263,7 @@ export async function readStatementPdf(S, file) {
 }
 
 // ---------- Чат ----------
-const SYSTEM = `Ты — личный финансовый помощник в приложении «${self.APP_NAME || 'Карман'}». Пользователь живёт в Казахстане, валюта — тенге (₸), основной банк — Kaspi. Отвечай по-русски, коротко и по делу, с конкретными цифрами из его данных. Простой язык, без воды. Форматирование: короткие абзацы, списки через «- », важное выделяй **так**.
+const SYSTEM = `Ты — личный финансовый помощник в приложении «${self.APP_NAME || 'Карман'}». Пользователь живёт в Казахстане, основной банк — Kaspi. Основная валюта указана в данных ниже (обычно тенге ₸) — все суммы и ответы в ней, если не сказано иное. Отвечай по-русски, коротко и по делу, с конкретными цифрами из его данных. Простой язык, без воды. Форматирование: короткие абзацы, списки через «- », важное выделяй **так**.
 
 Правила:
 - Опирайся на данные пользователя ниже. Не выдумывай операции. Если данных мало — скажи, что стоит добавить.
@@ -282,7 +282,7 @@ export function buildContext(S) {
   const t = U.today(), ym = U.curYm();
   const L = [];
   const r = n => Math.round(n);
-  L.push(`Сегодня ${t}, ${U.WEEKDAYS[U.parseYmd(t).getDay()]}.`);
+  L.push(`Сегодня ${t}, ${U.WEEKDAYS[U.parseYmd(t).getDay()]}. Основная валюта: ${F.base(S)} (${F.curSym(F.base(S))}).`);
   if (S.settings.name) L.push(`Имя: ${S.settings.name}.`);
   const kinds = { card: 'карта', cash: 'наличные', deposit: 'копилка/депозит' };
   L.push('Счета: ' + S.accounts.filter(a => !F.isFamily(a)).map(a => `${a.name} [id=${a.id}, ${kinds[a.kind] || 'карта'}${a.rate ? ', ' + a.rate + '% годовых' : ''}] ${F.fmtCur(F.accountBalance(S, a), F.accCur(a))}${F.accCur(a) !== 'KZT' ? ` (≈${r(F.accKzt(S, a))} ₸)` : ''}`).join('; ') + `. На тратах ${r(F.spendableBalance(S))} ₸, в копилке ${r(F.savingsBalance(S))} ₸.`);
@@ -319,7 +319,8 @@ export function buildContext(S) {
   const wp = F.weekdayPattern(S, 90);
   if (wp.days >= 14) L.push('Средние траты по дням недели (Пн..Вс): ' + wp.avg.map(v => r(v)).join(', ') + '.');
   L.push(`Операций всего: ${S.transactions.length}.`);
-  return L.join('\n');
+  const out = L.join('\n');
+  return F.base(S) === 'KZT' ? out : out.replace(/ ₸/g, ' ' + F.curSym(F.base(S)));
 }
 
 function tools(S) {
@@ -438,7 +439,7 @@ export function execTool(S, name, a) {
   if (name === 'add_transaction') {
     const type = a.type === 'income' ? 'income' : 'expense';
     const tx = {
-      id: U.uid(), type, amount: Math.abs(+a.amount || 0), categoryId: resolveCat(S, a.category, type),
+      id: U.uid(), type, amount: F.toAccAmount(S, F.acc(S, a.account) ? a.account : S.settings.defaultAccount, Math.abs(+a.amount || 0)), categoryId: resolveCat(S, a.category, type),
       accountId: F.acc(S, a.account) ? a.account : S.settings.defaultAccount, date: /^\d{4}-\d{2}-\d{2}$/.test(a.date || '') ? a.date : U.today(),
       note: a.note || '', source: 'ai', created: Date.now(),
     };
