@@ -417,3 +417,43 @@ h2.sec { font-size: 15px; margin: 18px 4px 8px; color: var(--muted); font-weight
 .dep + .dep { border-top: 1px solid var(--line); margin-top: 8px; padding-top: 4px; }
 .dep .row.gap { margin: 2px 0 8px; }
 .card.form { display: block; }
+
+/* 1.4.1: скрытые накопления */
+.eye { font-size: 12px; font-weight: 600; padding: 5px 10px; border-radius: 10px; background: var(--card2); color: var(--muted); white-space: nowrap; }
+.eye:active { background: var(--accent); color: var(--accent-ink); }
+.eye.mini { padding: 4px 8px; margin-left: 2px; }
+.acc-chip.piggy > [data-a] { cursor: pointer; }
+
+/* ===== 1.5: аналитика, дни без трат ===== */
+.chart .zero circle { fill: var(--pos); }
+.chart .zero text { font-size: 7px; fill: var(--bg); font-weight: 800; pointer-events: none; }
+.chart .zero.now circle { fill: none; stroke: var(--pos); stroke-width: 1.5; }
+.chart .zero .hit { fill: transparent; }
+.chart .zero { cursor: pointer; }
+.chart .nodata { stroke: var(--muted); stroke-width: 2; opacity: .4; }
+.sw.zero { background: var(--pos); border-radius: 50%; }
+.sw.nodata { background: var(--muted); opacity: .4; height: 3px !important; }
+.sw.h1, .hm.h1 { background: color-mix(in srgb, var(--s2) 22%, var(--card2)); }
+.sw.h2, .hm.h2 { background: color-mix(in srgb, var(--s2) 45%, var(--card2)); }
+.sw.h3, .hm.h3 { background: color-mix(in srgb, var(--s2) 70%, var(--card2)); }
+.sw.h4, .hm.h4 { background: var(--s2); }
+.legend .sw + .sw { margin-left: -2px; }
+.hm-wd, .hm-grid { display: grid; grid-template-columns: repeat(7, 1fr); gap: 5px; }
+.hm-wd span { text-align: center; font-size: 11px; color: var(--muted); }
+.hm-grid { margin-top: 4px; }
+.hm { position: relative; aspect-ratio: 1; border-radius: 9px; background: var(--card2); display: grid; place-items: center; font-size: 12px; font-weight: 600; color: var(--text); padding: 0; }
+.hm.h3 span, .hm.h4 span { color: #fff; }
+.hm.zero { background: color-mix(in srgb, var(--pos) 28%, var(--card2)); color: var(--pos); }
+.hm.zero.now { background: var(--card2); box-shadow: inset 0 0 0 1.5px var(--pos); }
+.hm em { position: absolute; right: 3px; bottom: 1px; font-size: 9px; font-style: normal; color: var(--pos); }
+.hm.fut { opacity: .35; }
+.hm.nod { opacity: .3; background: transparent; box-shadow: inset 0 0 0 1px var(--line); }
+.hm.today { outline: 2px solid var(--accent); outline-offset: 1px; }
+.wdbars { display: grid; grid-template-columns: repeat(7, 1fr); gap: 6px; align-items: end; height: 110px; }
+.wd { display: grid; justify-items: center; align-content: end; gap: 3px; height: 100%; }
+.wd i { width: 70%; max-width: 26px; border-radius: 5px 5px 2px 2px; background: color-mix(in srgb, var(--s1) 55%, var(--card2)); }
+.wd.top i { background: var(--s1); }
+.wd b { font-size: 10px; font-weight: 600; color: var(--muted); }
+.wd span { font-size: 11px; color: var(--muted); }
+.nospend { display: flex; gap: 12px; align-items: center; background: color-mix(in srgb, var(--pos) 14%, var(--card)); }
+.ns-ic { font-size: 32px; }
