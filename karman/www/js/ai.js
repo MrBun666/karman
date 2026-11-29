@@ -276,6 +276,8 @@ const SYSTEM = `Ты — личный финансовый помощник в �
 - Долги между людьми («дал Ерлану 5000 в долг», «занял у брата 20к», «Айгерим должна мне за кино») — инструмент add_person_debt. Это не кредиты банка: кредиты — add_debt.
 - Лимиты трат («поставь лимит на кафе 30к», «хочу тратить на продукты не больше 80 тысяч») — set_budget. Если человек просит помочь с бюджетом, предложи лимиты по его средним тратам минус 10–20% на «хотелки».
 - Копилка/депозит — это накопления: перевод туда не трата. Советуй сначала подушку безопасности на 3–6 месяцев расходов. Конкретные ставки банков не называй — они меняются.
+- Факты РК (ноябрь 2026): инфляция 9,2%, базовая ставка 15,75%, КФГД гарантирует до 20 млн ₸ по сберегательным депозитам и до 10 млн ₸ по остальным, проценты по депозитам не облагаются налогом, кредиты не выдают при платежах >50% дохода. Kaspi не присылает уведомления о QR-оплатах и платежах — советуй загружать выписку.
+- Советы давай с конкретными цифрами пользователя и одним следующим шагом. Не сравнивай с «другими людьми».
 - Сумма «2к» = 2000, «1.5 млн» = 1 500 000.`;
 
 export function buildContext(S) {
@@ -292,6 +294,9 @@ export function buildContext(S) {
   const chs = (S.challenges || []).filter(c => !c.closed);
   if (chs.length) L.push('Челленджи: ' + chs.map(c => { const st = F.challengeStatus(S, c); return `${c.title} (${st.done ? 'выполнен' : st.failed ? 'сорвался' : `день ${st.passed} из ${c.days}`})`; }).join('; ') + '.');
   const sts = F.safeToSpend(S);
+  const pe = F.payEvents(S);
+  if (pe.length) L.push('Выплаты: ' + pe.map(e => `${e.title} ${+e.date.slice(8)}-го числа ~${r(e.amount)} ₸`).join('; ') + '.');
+  if (sts.mode === 'pay') { const p = sts.plan; L.push(`Текущий период с ${p.start} до ${p.nextDate} (следующая выплата: ${p.next?.title || '—'}). Пришло ${r(p.received)} ₸${!p.received ? ` (ожидается ${r(p.expected)})` : ''}. Обязательные платежи периода ${r(p.mandatory)}, кредиты ${r(p.credit)}, в копилку ${r(p.savings)}, переводы людям ${r(p.people)}, дал в долг ${r(p.lent)}. Потратил на себя ${r(p.spentSelf)}. «Себе осталось» — это остаток на основном счёте ${p.main?.name || ''}: ${r(p.mainBal)} ₸; ещё оплатить по календарю до выплаты ${r(p.unpaid)} ₸; можно тратить ${r(p.perDay)} ₸ в день ${p.days} дн.`); }
   L.push(`Ближайшее поступление: ${sts.until} (через ${sts.days} дн.). Обязательных платежей до него: ${r(sts.due)} ₸. Можно тратить в день: ${r(sts.perDay)} ₸.`);
   const st = F.monthStats(S, ym);
   const top = Object.entries(st.byCat).sort((a, b) => b[1] - a[1]).slice(0, 12).map(([c, v]) => `${F.catName(S, c)} ${r(v)}`).join(', ');
@@ -318,6 +323,14 @@ export function buildContext(S) {
   L.push(`Учёт ведётся с ${F.trackingStart(S)}. В этом месяце дней без трат: ${dsm.zeroDays} из ${dsm.trackedDays}; в среднем ${r(dsm.avgDay)} ₸ в день (с учётом дней без трат), ${r(dsm.avgActive)} ₸ в дни с тратами. Серия без трат сейчас ${sk.current} дн., лучшая ${sk.best} дн.`);
   const wp = F.weekdayPattern(S, 90);
   if (wp.days >= 14) L.push('Средние траты по дням недели (Пн..Вс): ' + wp.avg.map(v => r(v)).join(', ') + '.');
+  try {
+    const fc = F.forecastMonth(S, ym);
+    L.push(`Прогноз расходов на месяц: ${r(fc.expected)} ₸ (вероятно от ${r(fc.low)} до ${r(fc.high)}; уже потрачено ${r(fc.spent)}, платежи календаря ${r(fc.bills)}).`);
+    const an = F.anomalies(S, 14).slice(0, 3);
+    if (an.length) L.push('Необычные траты за 2 недели: ' + an.map(a => `${r(a.amount)} ₸ в «${F.catName(S, a.catId)}» (обычно ~${r(a.usual)})`).join('; ') + '.');
+    const dl = F.debtLoad(S); if (dl.pay) L.push(`Долговая нагрузка: ${Math.round(dl.ratio * 100)}% дохода (лимит в РК — 50%, комфортно — до 30%).`);
+    const rw = F.rewards(S); L.push(`Уровень в приложении: ${rw.levelName}, ${rw.xp} XP; серия дней без лишних трат: ${rw.streak.current}, заморозок ${rw.streak.freezes}.`);
+  } catch { /* прогноз не обязателен */ }
   L.push(`Операций всего: ${S.transactions.length}.`);
   const out = L.join('\n');
   return F.base(S) === 'KZT' ? out : out.replace(/ ₸/g, ' ' + F.curSym(F.base(S)));

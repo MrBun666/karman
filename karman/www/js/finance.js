@@ -148,6 +148,19 @@ const own = a => !a.hidden && !isFamily(a);
 // Деньги, которые можно тратить: карты и наличные без копилки
 export const spendableBalance = S => U.sum(S.accounts.filter(a => own(a) && !isDeposit(a)), a => accKzt(S, a));
 export const savingsBalance = S => U.sum(depositAccounts(S), a => accKzt(S, a));
+// Остаток счёта на конец дня date (от «якоря» вперёд или назад)
+export function accountBalanceAt(S, a, date) {
+  const an = a.anchor || { amount: 0, date: '2000-01-01', ts: 0 };
+  const inAnchor = tx => tx.date < an.date || (tx.date === an.date && ((tx.created || 0) <= an.ts || tx.source === 'kaspi'));
+  let b = an.amount;
+  for (const tx of S.transactions) {
+    if (!affects(tx, a.id)) continue;
+    if (date >= an.date) { if (!inAnchor(tx) && tx.date <= date) b += txDelta(tx, a.id); }
+    else if (tx.date > date && inAnchor(tx)) b -= txDelta(tx, a.id);
+  }
+  return b;
+}
+export const mainAccount = S => acc(S, S.settings.mainAccount) || acc(S, 'kaspi') || S.accounts.find(a => !isDeposit(a) && !isFamily(a));
 export const totalBalance = S => U.sum(S.accounts.filter(own), a => accKzt(S, a));
 // Проценты за месяц и прогноз копилки на n месяцев (ежемесячная капитализация + пополнения)
 export function depositForecast(S, months = 12, monthly = null) {
@@ -311,7 +324,7 @@ export function report(S, kind, date) {
   if (kind === 'day' && p.from === t) {
     const s = safeToSpend(S);
     const spentToday = st.spending;
-    limit = { limit: (s.bal + spentToday - s.due - s.goals) / s.days, spent: spentToday };
+    limit = { limit: s.mode === 'pay' ? (s.perDay * s.days + spentToday) / s.days : (s.bal + spentToday - s.due - s.goals) / s.days, spent: spentToday };
     limit.left = limit.limit - spentToday;
   }
 
@@ -440,6 +453,11 @@ export function goalPlan(g) {
 }
 
 export function safeToSpend(S) {
+  // режим «от зарплаты»: считаем от суммы, которую оставил себе после обязательных, копилки и переводов
+  if (S.settings.payMode !== 'balance' && payEvents(S).length) {
+    const p = payPlan(S);
+    if (p.base > 0 || p.main) return { perDay: p.perDay, todayLeft: p.todayLeft, spentToday: p.spentToday, until: p.nextDate, days: p.days, due: p.unpaid, goals: 0, bal: p.mainBal, saved: savingsBalance(S), mode: 'pay', plan: p };
+  }
   const t = U.today();
   const until = nextIncome(S);
   const days = Math.max(1, U.daysBetween(t, until));
@@ -448,7 +466,14 @@ export function safeToSpend(S) {
   const goals = Math.round(U.sum(S.goals.filter(g => !goalPlan(g).done), g => goalPlan(g).perMonth || 0) * Math.min(1, days / 30));
   // копилку не трогаем: «можно тратить» считается только по картам и наличным
   const bal = spendableBalance(S);
-  return { perDay: (bal - due - goals) / days, until, days, due, goals, bal, saved: savingsBalance(S) };
+  const ids = S.accounts.filter(a => !a.hidden && !isDeposit(a) && !isFamily(a)).map(a => a.id);
+  const spentToday = spentOn(S, ids, t);
+  const perDay = (bal + spentToday - due - goals) / days;
+  return { perDay, todayLeft: perDay - spentToday, spentToday, until, days, due, goals, bal, saved: savingsBalance(S), mode: 'balance' };
+}
+// Траты дня по счетам (без платежей календаря — они уже вычтены как обязательные)
+function spentOn(S, accIds, date) {
+  return U.sum(S.transactions.filter(x => x.date === date && x.type === 'expense' && !x.eventId && accIds.includes(x.accountId)), x => txSpend(S, x));
 }
 
 // Поиск регулярных платежей в истории (подписки, связь, аренда переводом и т.п.)
@@ -554,10 +579,22 @@ export function tips(S) {
     if (avg.income > 0 && cafe > avg.income * 0.12) out.push({ lvl: 'info', icon: '🍔', title: 'Кафе и доставка', text: `${U.money(cafe)} в месяц — это ${U.money(cafe * 12)} в год (${Math.round(cafe / avg.income * 100)}% дохода). Замени половину заказов домашней едой: продукты обойдутся в разы дешевле доставки.` });
   }
 
+  // лесенка подушки: старт (2 недели трат) → 6 недель дохода → 3–6 месяцев обязательных трат
+  if (avg && avg.spending > 0) {
+    const have = savingsBalance(S), ess = avg.need || avg.spending * 0.6;
+    const steps = [['стартовая', avg.spending / 2], ['6 недель дохода', (avg.income || avg.spending) * 1.4], ['3 месяца', ess * 3], ['6 месяцев', ess * 6]];
+    const next = steps.find(x => have < x[1]);
+    if (next) out.push({ lvl: 'info', icon: '🛟', title: `Подушка безопасности: цель «${next[0]}»`, text: `Сейчас в копилке ${U.money(have)}, следующая ступень — ${U.money(next[1])}. Даже небольшой запас защищает от просрочек и новых кредитов, когда что-то случается.`, action: { label: 'Копилка', a: 'go', to: 'savings' } });
+  }
+  const dl = debtLoad(S);
+  if (dl.income && dl.ratio >= 0.3 && dl.ratio < 0.5) out.push({ lvl: 'warn', icon: '🏦', title: `Кредиты — ${Math.round(dl.ratio * 100)}% дохода`, text: 'Комфортно — до 30%. Не бери новых рассрочек, пока нагрузка не снизится, а лишние деньги направляй в самый дорогой кредит.' });
+  const bnpl = S.events.filter(e => e.type === 'expense' && e.recurring && /рассроч|kaspi red|0-0-|кредит/i.test(e.title)).length + S.debts.filter(d => d.balance > 0 && /рассроч|kaspi red/i.test(d.name)).length;
+  if (bnpl >= 3) out.push({ lvl: 'warn', icon: '🧾', title: `Рассрочек и кредитов одновременно: ${bnpl}`, text: 'Несколько рассрочек сразу незаметно съедают зарплату. Закрой сначала одну, прежде чем брать новую — даже 0% рассрочка часто уже «зашита» в цену товара.' });
+  if (S.debts.filter(d => d.balance > 0).length >= 2) out.push({ lvl: 'info', icon: '🎯', title: 'Все лишние деньги — в один кредит', text: 'По остальным плати минимум. Сосредоточенное погашение закрывает долги быстрее, чем «понемногу везде»: обычно выгоднее всего — самый дорогой кредит, а если ставки близки — самый маленький.', action: { label: 'План погашения', a: 'go', to: 'debts' } });
   const fund = S.goals.find(g => /подушк|резерв|запас|на черный/i.test(g.name));
   // нет полных месяцев — оцениваем месяц по уже прошедшим дням текущего
   const spend = avg?.spending || (dayOfMonth >= 7 ? st.spending / dayOfMonth * 30.4 : 0);
-  if (!fund && spend > 0) {
+  if (!fund && spend > 0 && !depositAccounts(S).length) {
     out.push({ lvl: 'info', icon: '🛟', title: 'Заведи подушку безопасности', text: `Запас на 3–6 месяцев жизни: ${U.money(spend * 3)}–${U.money(spend * 6)}. Спасает от новых кредитов, если что-то случится.`, action: { label: 'Создать цель', a: 'goal-fund' } });
   }
 
@@ -740,6 +777,36 @@ export function alerts(S) {
   for (const g of S.goals || []) {
     if (goalPlan(g).done) out.push({ key: `goal:${g.id}`, lvl: 'good', icon: '🎉', title: `Цель достигнута: ${g.name}`, text: `Накоплено ${U.money(g.saved)}`, route: 'goals' });
   }
+  // необычно крупные траты за 2 недели (устойчивый z-score по категории)
+  for (const a of anomalies(S, 14).slice(0, 2)) {
+    out.push({ key: `an:${a.tx.id}`, lvl: 'warn', icon: '❗', title: `Необычная трата: ${U.money(a.amount)}`, text: `«${a.tx.note || a.tx.merchant || catName(S, a.catId)}» в «${catName(S, a.catId)}» — обычно здесь около ${U.money(a.usual)}. Если это ошибка или разовая покупка — проверь.`, route: 'tx' });
+  }
+  // темп трат на желания: если к концу месяца выйдет ≥120% обычного (медиана 3 месяцев)
+  const dom = +t.slice(8), dim = U.daysInMonth(+ym.slice(0, 4), +ym.slice(5, 7));
+  if (dom >= 7) {
+    const prevWant = [1, 2, 3].map(i => monthStats(S, U.addMonthsYm(ym, -i)).groups.want).filter(v => v > 0);
+    if (prevWant.length >= 2) {
+      const usual = U.median(prevWant), cur = monthStats(S, ym).groups.want, pace = cur / dom * dim;
+      if (pace >= usual * 1.2 && cur > usual * 0.5) out.push({ key: `wp:${ym}:${Math.floor(pace / usual * 10)}`, lvl: 'warn', icon: '📈', title: 'Траты на желания выше обычного', text: `В этом темпе выйдет ${U.money(pace)} за месяц — на ${Math.round((pace / usual - 1) * 100)}% больше обычных ${U.money(usual)}. Притормози кафе, развлечения и покупки до конца месяца.`, route: 'stats' });
+    }
+  }
+  // долговая нагрузка: в РК с 24.11.2025 платежи по кредитам не могут превышать 50% дохода
+  const dl = debtLoad(S);
+  if (dl.income && dl.ratio >= 0.5) out.push({ key: `dl:${Math.round(dl.ratio * 10)}`, lvl: 'bad', icon: '🏦', title: `Кредиты съедают ${Math.round(dl.ratio * 100)}% дохода`, text: 'Это выше лимита долговой нагрузки 50%: новые кредиты банки не дадут, а любая неприятность ударит по бюджету. Не бери новых рассрочек и гаси самый дорогой кредит.', route: 'debts' });
+  // зарплата пришла сегодня — напоминание отложить на цель (с её названием)
+  const pe = payEvents(S);
+  for (const e of pe) {
+    const tid = e.paid?.[ym];
+    const tx = tid && S.transactions.find(x => x.id === tid);
+    if (tx && tx.date === t) {
+      const g = S.goals.find(x => !goalPlan(x).done);
+      out.push({ key: `pd:${e.id}:${ym}`, lvl: 'good', icon: '💼', title: `${e.title} пришла: ${U.money(txKzt(S, tx))}`, text: g ? `Переведи сразу ${U.money(Math.round(txKzt(S, tx) * 0.1 / 1000) * 1000)} (10%) на цель «${g.name}» — пока деньги не разошлись.` : `Отложи сразу 10% (${U.money(Math.round(txKzt(S, tx) * 0.1 / 1000) * 1000)}) в копилку — пока деньги не разошлись.`, route: g ? 'goals' : 'savings' });
+    }
+  }
+  // Kaspi не присылает уведомления о QR-оплатах, «Платежах» и переводах на свои счета — нужна выписка
+  const pushN = S.transactions.filter(x => x.source === 'push' && x.date >= U.addDays(t, -30)).length;
+  const lastImport = S.transactions.filter(x => x.source === 'kaspi').reduce((m, x) => Math.max(m, x.created || 0), 0);
+  if (pushN >= 5 && Date.now() - lastImport > 14 * 864e5) out.push({ key: `ks:${Math.floor(Date.now() / (14 * 864e5))}`, lvl: 'info', icon: '📄', title: 'Загрузи выписку Kaspi', text: 'Kaspi не присылает уведомления о QR-оплатах, платежах в «Платежах» и переводах на свои счета — часть трат могла не записаться. Выписка за 2 недели всё дополнит без дублей.', route: 'import' });
   // серия дней без трат (считаем только завершённые дни)
   if (S.transactions.length) {
     const sk = noSpendStreak(S);
@@ -789,6 +856,12 @@ export const CHALLENGES = [
   { kind: 'nocat', cat: 'fun', days: 14, icon: '🎮', title: '2 недели без развлечений за деньги', text: 'Бесплатные прогулки, парки, книги.' },
   { kind: 'daily', limit: 5000, days: 7, icon: '🎯', title: 'Не больше 5 000 ₸ в день', text: 'Неделя, когда каждый день укладываешься в лимит (без обязательных платежей).' },
   { kind: 'nospend', target: 8, days: 30, icon: '🧘', title: '8 дней без трат за месяц', text: 'Дни, когда не потратил ни тенге на необязательное.' },
+  { kind: 'nowant', days: 7, skips: 2, icon: '🛡️', title: 'Неделя без лишних трат', text: '7 дней без трат на желания (кафе, развлечения, покупки). Два «выходных» дня разрешены — так выполнить легче.' },
+  { kind: 'weekcap', days: 7, pct: 0.9, icon: '📉', title: 'Неделя −10%', text: 'Потрать за неделю на 10% меньше, чем обычно (по твоим последним 4 неделям).' },
+  { kind: 'weekcap', days: 7, pct: 0.8, icon: '🔥', title: 'Неделя −20%', text: 'Сложнее: на 20% меньше обычной недели.' },
+  { kind: 'save52', days: 364, step: 1000, icon: '📅', title: '52 недели', text: 'Каждую неделю откладывай на 1 000 ₸ больше: 1 000, 2 000 … 52 000. За год — 1 378 000 ₸.', deposit: true },
+  { kind: 'save52', days: 364, step: 1000, reverse: true, icon: '🔄', title: '52 недели наоборот', text: 'Начни с 52 000 ₸ и уменьшай на 1 000 каждую неделю — к концу года, когда расходов больше, откладывать легче.', deposit: true },
+  { kind: 'envelopes', days: 100, step: 100, icon: '✉️', title: '100 конвертов', text: 'Каждый день вытягивай случайный конверт от 1 до 100 и откладывай номер × 100 ₸. За 100 дней — 505 000 ₸.', deposit: true },
 ];
 function chTxs(S, ch, from, to) {
   return S.transactions.filter(t => t.type === 'expense' && t.date >= from && t.date <= to && !isFamily(acc(S, t.accountId)) && !cat(S, t.categoryId)?.excluded);
@@ -801,7 +874,53 @@ export function challengeStatus(S, ch) {
   const finished = t > end;
   const r = { end, passed, left: Math.max(0, ch.days - passed), progress: passed / ch.days, failed: false, done: false, saved: 0, note: '' };
   const tpl = CHALLENGES.find(x => x.kind === ch.kind && (x.cat || '') === (ch.cat || '') && (x.limit || 0) === (ch.limit || 0)) || {};
+  // накопительные челленджи: прогресс — отмеченные взносы, «провалиться» нельзя
+  if (ch.kind === 'save52' || ch.kind === 'envelopes') {
+    const marks = ch.marks || {};
+    const goal = ch.kind === 'save52' ? (ch.step || 1000) * 1378 : (ch.step || 100) * 5050;
+    r.saved = U.sum(Object.values(marks), m => m.amount);
+    r.progress = Math.min(1, r.saved / goal);
+    r.goal = goal;
+    r.count = Object.keys(marks).length;
+    if (ch.kind === 'save52') {
+      r.week = Math.min(52, Math.floor(U.daysBetween(ch.start, t) / 7) + 1);
+      r.weekAmount = (ch.step || 1000) * (ch.reverse ? 53 - r.week : r.week);
+      r.dueNow = !marks['w' + r.week];
+      r.note = `Неделя ${r.week} из 52 · отложено ${r.count} раз`;
+    } else {
+      r.dueNow = !Object.values(marks).some(m => m.date === t) && r.count < 100;
+      r.note = `Конвертов ${r.count} из 100`;
+    }
+    r.done = r.progress >= 1;
+    return r;
+  }
   const list = chTxs(S, ch, ch.start, to);
+  if (ch.kind === 'nowant' || ch.kind === 'weekcap') {
+    const want = x => cat(S, x.categoryId)?.group === 'want';
+    if (ch.kind === 'nowant') {
+      let bad = 0;
+      for (let i = 0; i < passed; i++) { const d = U.addDays(ch.start, i); if (d !== t && list.some(x => x.date === d && want(x))) bad++; }
+      const skips = ch.skips ?? 2;
+      r.bad = bad; r.note = `Дней с лишними тратами: ${bad} из ${skips} разрешённых`;
+      if (bad > skips) { r.failed = true; r.note = `Лишние траты в ${bad} днях — больше, чем ${skips} разрешённых`; }
+    } else {
+      const spent = U.sum(list.filter(x => !x.eventId), x => txSpend(S, x));
+      r.spent = spent; r.cap = ch.limit || 0;
+      r.progress = r.cap ? Math.min(1, spent / r.cap) : 0;
+      r.note = `Потрачено ${U.money(spent)} из ${U.money(r.cap)}`;
+      if (spent > r.cap) { r.failed = true; r.note = `Лимит недели превышен: ${U.money(spent)} из ${U.money(r.cap)}`; }
+      const doneDays = finished ? passed : Math.max(0, passed - 1); // сегодняшний день ещё идёт
+      const spentDone = U.sum(list.filter(x => !x.eventId && x.date < (finished ? '9999' : t)), x => txSpend(S, x));
+      r.saved = Math.max(0, (ch.base || 0) * doneDays / 7 - spentDone);
+    }
+    if (finished && !r.failed) r.done = true;
+    if (ch.kind === 'nowant' && !r.saved) {
+      const before = chTxs(S, ch, U.addDays(ch.start, -28), U.addDays(ch.start, -1)).filter(want);
+      const doneDays = finished ? passed : Math.max(0, passed - 1);
+      r.saved = Math.max(0, U.sum(before, x => txKzt(S, x)) / 28 * doneDays - U.sum(list.filter(x => want(x) && (finished || x.date < t)), x => txKzt(S, x)));
+    }
+    return r;
+  }
   if (ch.kind === 'nocat') {
     const re = tpl.match;
     const isHit = x => re ? re.test(`${x.note || ''} ${x.merchant || ''}`) : x.categoryId === ch.cat;
@@ -955,8 +1074,9 @@ export function routeImport(S, txs) {
     const v = txKzt(S, t);
     // 1) платёж или поступление из календаря (подписки, коммуналка, кредит, зарплата)
     const occ = occurrencesBetween(S, U.addDays(t.date, -7), U.addDays(t.date, 7))
-      .filter(o => isOpen(o) && o.ev.type === t.type && !used.has(o.ev.id + o.ym) && Math.abs(o.ev.amount - v) <= Math.max(50, o.ev.amount * 0.03));
-    const score = o => (nameMatch(o.ev.title, `${t.merchant} ${t.note}`) ? 4 : 0) + (o.ev.categoryId === t.categoryId ? 2 : 0) + (Math.abs(o.ev.amount - v) < 1 ? 1 : 0) - Math.abs(U.daysBetween(o.date, t.date)) / 10;
+      .filter(o => !o.ev.pay || (t.type === 'income' && !cat(S, t.categoryId)?.excluded))
+      .filter(o => isOpen(o) && o.ev.type === t.type && !used.has(o.ev.id + o.ym) && Math.abs(o.ev.amount - v) <= (o.ev.pay ? o.ev.amount * 0.35 : Math.max(50, o.ev.amount * 0.03)));
+    const score = o => (nameMatch(o.ev.title, `${t.merchant} ${t.note}`) ? 4 : 0) + (o.ev.categoryId === t.categoryId ? 2 : 0) + (o.ev.pay && t.type === 'income' ? 1 : 0) + (Math.abs(o.ev.amount - v) < 1 ? 1 : 0) - Math.abs(U.daysBetween(o.date, t.date)) / 10;
     const best = occ.filter(o => score(o) >= 1 || occ.length === 1).sort((a, b) => score(b) - score(a))[0];
     if (best) {
       used.add(best.ev.id + best.ym);
@@ -981,4 +1101,296 @@ export function routeImport(S, txs) {
     else if (t.categoryId === 'interest') t._route.push({ kind: 'info', label: '📈 проценты по депозиту' });
   }
   return txs;
+}
+
+// ---------- Зарплата и аванс ----------
+const isPayIncome = (S, t) => t.type === 'income' && !cat(S, t.categoryId)?.excluded && !isFamily(acc(S, t.accountId));
+// Ищем по истории: в какие дни месяца приходят крупные регулярные поступления
+export function detectPay(S) {
+  const t = U.today(), from = U.addMonthsYm(U.curYm(), -4) + '-01';
+  let inc = S.transactions.filter(x => isPayIncome(S, x) && x.date >= from && x.date <= t);
+  const sal = inc.filter(x => x.categoryId === 'salary');
+  if (sal.length >= 2) inc = sal;
+  else {
+    // без категории «Зарплата»: берём крупные поступления (от 25% среднего месячного дохода)
+    const months = new Set(inc.map(x => x.date.slice(0, 7))).size || 1;
+    const avgInc = U.sum(inc, x => txKzt(S, x)) / months;
+    inc = inc.filter(x => txKzt(S, x) >= avgInc * 0.25);
+  }
+  // группируем по дню месяца (±3 дня)
+  const groups = [];
+  for (const x of inc.sort((a, b) => +a.date.slice(8) - +b.date.slice(8))) {
+    const d = +x.date.slice(8);
+    const g = groups.find(g => Math.abs(g.day - d) <= 3 || Math.abs(g.day - d) >= 28);
+    if (g) { g.items.push(x); g.day = Math.round(U.median(g.items.map(i => +i.date.slice(8)))); }
+    else groups.push({ day: d, items: [x] });
+  }
+  const res = groups.map(g => {
+    const months = new Set(g.items.map(i => i.date.slice(0, 7)));
+    // сумма за месяц в этот день (если в один день несколько поступлений — складываем)
+    const perMonth = [...months].map(m => U.sum(g.items.filter(i => i.date.startsWith(m)), i => txKzt(S, i)));
+    return { day: g.day, amount: Math.round(U.median(perMonth) / 1000) * 1000, months: months.size };
+  }).filter(g => g.months >= 2).sort((a, b) => b.amount - a.amount);
+  if (!res.length) return null;
+  const salary = res[0], advance = res.find(r => r !== salary && Math.abs(r.day - salary.day) >= 7 && r.amount >= salary.amount * 0.2) || null;
+  return { salary, advance };
+}
+export const payEvents = S => S.events.filter(e => e.pay && e.type === 'income');
+// Даты прихода денег (зарплата/аванс) около сегодняшнего дня: прошедшая и следующая
+export function payDates(S) {
+  const t = U.today();
+  const evs = payEvents(S);
+  if (!evs.length) return null;
+  const occ = occurrencesBetween(S, U.addDays(t, -45), U.addDays(t, 45)).filter(o => o.ev.pay && o.ev.type === 'income');
+  // фактическая дата: когда деньги пришли (если отмечено), иначе по календарю
+  const real = o => { const tx = o.paidTx && S.transactions.find(x => x.id === o.paidTx); return tx ? tx.date : o.date; };
+  const list = occ.map(o => ({ o, date: real(o), got: !!o.paidTx, kind: o.ev.pay, title: o.ev.title, amount: o.ev.amount })).sort((a, b) => a.date.localeCompare(b.date));
+  // последняя выплата — самая поздняя с датой не позже сегодня (пришедшая или ожидаемая сегодня/с опозданием)
+  const last = [...list].reverse().find(x => x.date <= t) || null;
+  // следующая — ближайшая ещё не пришедшая после неё
+  const next = list.find(x => x !== last && !x.got && x.date > (last ? last.date : '0000')) || null;
+  return { last, next, list };
+}
+// План периода «от зарплаты до зарплаты»: сколько пришло, куда ушло, сколько себе
+function periodPlan(S, start, nextDate, asOf, carry, payItem) {
+  const end = U.addDays(nextDate, -1) < start ? start : U.addDays(nextDate, -1);
+  const upto = asOf < end ? asOf : end;
+  const st = rangeStats(S, start, upto);
+  // обязательные платежи периода из календаря (план, даже если ещё не оплачены)
+  const occ = occurrencesBetween(S, start, end).filter(o => o.ev.type === 'expense' && !o.skipped);
+  const mandatory = U.sum(occ, o => o.ev.amount);
+  const mandatoryPaid = U.sum(occ.filter(o => o.paidTx), o => o.ev.amount);
+  const fromEvents = new Set(occ.map(o => o.paidTx).filter(Boolean));
+  // фактические траты: кредиты без календаря, переводы людям, остальное — «на себя»
+  let credit = 0, people = 0, self = 0;
+  for (const x of st.txs) {
+    if (x.type !== 'expense' || fromEvents.has(x.id) || x.eventId) continue;
+    const v = txSpend(S, x);
+    if (x.categoryId === 'credit') credit += v;
+    else if (x.categoryId === 'p2p_out') people += v;
+    else self += v;
+  }
+  const lent = U.sum(S.transactions.filter(x => x.date >= start && x.date <= upto && x.categoryId === 'lend_out' && !isFamily(acc(S, x.accountId))), x => txKzt(S, x));
+  const savings = Math.max(0, st.savings - U.sum(st.txs.filter(x => fromEvents.has(x.id) && cat(S, x.categoryId)?.group === 'save'), x => txKzt(S, x)));
+  const received = st.income;
+  const expected = payItem && !payItem.got ? payItem.amount : 0; // выплата по календарю, ещё не отмечена
+  const base = (received || expected) + carry;
+  const sent = mandatory + credit + people + lent + savings;
+  const forSelf = base - sent;
+  const leftSelf = forSelf - self;
+  return { start, end, nextDate, received, expected, carry, base, mandatory, mandatoryPaid, credit, people, lent, savings, sent, forSelf, spentSelf: self, leftSelf, occ };
+}
+export function payPlan(S) {
+  const t = U.today();
+  const main = mainAccount(S);
+  const pd = payDates(S);
+  const last = pd?.last || null;
+  const start = last ? last.date : U.curYm() + '-01';
+  const nextDate = pd?.next ? pd.next.date : nextIncome(S);
+  // остаток с прошлой выплаты (что не потрачено и не распределено) переходит в этот период
+  let carry = 0, prevPlan = null;
+  if (last && pd) {
+    const i = pd.list.indexOf(last);
+    const prev = i > 0 ? pd.list[i - 1] : null;
+    if (prev && prev.date < start) {
+      prevPlan = periodPlan(S, prev.date, start, U.addDays(start, -1), 0, prev);
+      carry = Math.max(0, Math.round(prevPlan.leftSelf));
+    }
+  }
+  const p = periodPlan(S, start, nextDate, t, carry, last);
+  const days = Math.max(1, U.daysBetween(t, nextDate));
+  // «себе осталось» — реальный остаток на основном счёте (Kaspi Gold)
+  const mainBal = main ? accKzt(S, main) : 0;
+  const before = main ? accountBalanceAt(S, main, U.addDays(start, -1)) * accRate(S, main) : 0;
+  // что ещё оплатить до следующей выплаты (неоплаченные платежи календаря, включая просроченные в этом периоде)
+  const toPay = p.occ.filter(o => isOpen(o) && o.date <= p.end);
+  const unpaid = U.sum(toPay, o => o.ev.amount);
+  const free = mainBal - unpaid;
+  // лимит считается от остатка на начало дня: сегодняшние траты не уменьшают сегодняшний лимит,
+  // а то, что не потрачено, само переходит на следующие дни
+  const spentToday = main ? spentOn(S, [main.id], t) : 0;
+  const perDay = (free + spentToday) / days;
+  return { ...p, next: pd?.next || null, last, prev: prevPlan, configured: !!pd, days, main, mainBal, before, toPay, unpaid, free, perDay, spentToday, todayLeft: perDay - spentToday };
+}
+
+// Куда ушёл доход месяца: обязательные (календарь), кредиты, копилка, людям, на себя
+export function incomeFlow(S, ym) {
+  const st = monthStats(S, ym);
+  let mandatory = 0, credit = 0, people = 0, self = 0;
+  for (const x of st.txs) {
+    if (x.type !== 'expense') continue;
+    const v = txSpend(S, x);
+    if (x.eventId) mandatory += v;
+    else if (x.categoryId === 'credit') credit += v;
+    else if (x.categoryId === 'p2p_out') people += v;
+    else self += v;
+  }
+  const lent = U.sum(S.transactions.filter(x => x.date.startsWith(ym) && x.categoryId === 'lend_out' && !isFamily(acc(S, x.accountId))), x => txKzt(S, x));
+  const savings = Math.max(0, st.savings);
+  const left = st.income - mandatory - credit - people - lent - savings - self;
+  const main = mainAccount(S);
+  const endDate = ym === U.curYm() ? U.today() : U.dayInYm(ym, 31);
+  const mainEnd = main ? accountBalanceAt(S, main, endDate) * accRate(S, main) : 0;
+  return { income: st.income, mandatory, credit, people, lent, savings, self, left, forSelf: st.income - mandatory - credit - people - lent - savings, main, mainEnd, current: ym === U.curYm() };
+}
+
+
+// ---------- Прогноз месяца с вилкой (бутстрэп) ----------
+// Детерминированный генератор случайных чисел, чтобы прогноз не «прыгал» при каждом открытии
+function rng(seed) { let a = seed >>> 0; return () => { a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
+const quant = (arr, q) => { if (!arr.length) return 0; const a = [...arr].sort((x, y) => x - y); const i = (a.length - 1) * q, lo = Math.floor(i); return a[lo] + (a[Math.min(lo + 1, a.length - 1)] - a[lo]) * (i - lo); };
+// Переменные траты по дням (без платежей календаря), за последние n дней учёта
+export function variableDaily(S, n = 56) {
+  const t = U.today(), start = trackingStart(S);
+  let from = U.addDays(t, -n); if (from < start) from = start;
+  const to = U.addDays(t, -1);
+  const map = {};
+  for (const x of S.transactions) if (x.type === 'expense' && !x.eventId && x.date >= from && x.date <= to) map[x.date] = (map[x.date] || 0) + txSpend(S, x);
+  const days = [];
+  for (let d = from; d <= to; d = U.addDays(d, 1)) days.push({ date: d, wd: (U.parseYmd(d).getDay() + 6) % 7, v: map[d] || 0 });
+  return days;
+}
+export function forecastMonth(S, ym = U.curYm()) {
+  const t = U.today();
+  const last = U.dayInYm(ym, 31);
+  const st = monthStats(S, ym);
+  const hist = variableDaily(S, 56);
+  // оставшиеся платежи календаря в этом месяце
+  const bills = U.sum(occurrencesBetween(S, t, last).filter(o => o.ev.type === 'expense' && isOpen(o)), o => o.ev.amount);
+  const restDays = [];
+  for (let d = U.addDays(t, 1); d <= last; d = U.addDays(d, 1)) restDays.push((U.parseYmd(d).getDay() + 6) % 7);
+  const todayLeft = 0; // сегодняшний день считаем по факту
+  if (hist.length < 14) {
+    // мало данных — простой темп
+    const ds = dayStats(S, ym + '-01', last);
+    const rate = ds.avgDay || 0;
+    const exp = st.spending + bills + rate * restDays.length;
+    return { expected: exp, low: exp * 0.85, high: exp * 1.2, spent: st.spending, bills, variable: rate * restDays.length, method: 'темп', days: hist.length };
+  }
+  // обрезаем выбросы сверху (95-й процентиль), считаем коэффициенты дней недели с «усадкой» к 1
+  const cap = quant(hist.map(h => h.v), 0.95);
+  const vals = hist.map(h => ({ ...h, c: Math.min(h.v, cap) }));
+  const mean = U.sum(vals, h => h.c) / vals.length || 0;
+  const wf = [0, 1, 2, 3, 4, 5, 6].map(w => {
+    const xs = vals.filter(h => h.wd === w);
+    if (!xs.length || !mean) return 1;
+    const raw = U.sum(xs, h => h.c) / xs.length / mean;
+    return (raw * xs.length + 2) / (xs.length + 2);
+  });
+  const expVar = U.sum(restDays, w => mean * wf[w]);
+  // бутстрэп: 1000 раз собираем оставшиеся дни из прошлых дней того же дня недели
+  const r = rng(ym.split('-').join('') * 1 + hist.length);
+  const byWd = [0, 1, 2, 3, 4, 5, 6].map(w => vals.filter(h => h.wd === w).map(h => h.c));
+  const sims = [];
+  for (let k = 0; k < 1000; k++) {
+    let sum = 0;
+    for (const w of restDays) { const pool = byWd[w].length >= 3 ? byWd[w] : vals.map(h => h.c); sum += pool[Math.floor(r() * pool.length)]; }
+    sims.push(sum);
+  }
+  const base = st.spending + bills;
+  return { expected: base + expVar, low: base + quant(sims, 0.1), high: base + quant(sims, 0.9), spent: st.spending, bills, variable: expVar, method: 'дни недели + бутстрэп', days: hist.length, weekday: wf };
+}
+
+// ---------- Необычные траты (устойчивый z-score по категории) ----------
+export function anomalies(S, recentDays = 14) {
+  const t = U.today(), from = U.addDays(t, -recentDays), histFrom = U.addDays(t, -180);
+  const out = [];
+  const byCat = {};
+  for (const x of S.transactions) {
+    if (x.type !== 'expense' || x.eventId || x.date < histFrom || isFamily(acc(S, x.accountId))) continue;
+    const c = cat(S, x.categoryId);
+    if (!c || c.excluded || c.group === 'save' || x.categoryId === 'credit') continue;
+    (byCat[x.categoryId] ||= []).push(x);
+  }
+  for (const [cid, list] of Object.entries(byCat)) {
+    for (const x of list.filter(x => x.date >= from)) {
+      const hist = list.filter(y => y !== x && y.date < x.date).map(y => Math.log(Math.max(1, txKzt(S, y))));
+      if (hist.length < 8) continue;
+      const med = U.median(hist);
+      const mad = Math.max(U.median(hist.map(h => Math.abs(h - med))), 0.1);
+      const v = txKzt(S, x);
+      const z = 0.6745 * (Math.log(Math.max(1, v)) - med) / mad;
+      const usual = Math.exp(med);
+      if (z > 3.5 && v >= 5000 && v >= usual * 2) out.push({ tx: x, catId: cid, amount: v, usual, z });
+    }
+  }
+  return out.sort((a, b) => b.z - a.z);
+}
+
+// ---------- Долговая нагрузка (КДН) ----------
+export function debtLoad(S) {
+  const avg = avgMonthly(S, 3);
+  const inc = S.settings.monthlyIncome || avg?.income || payEvents(S).reduce((a, e) => a + e.amount, 0) || 0;
+  const fromDebts = U.sum(S.debts.filter(d => d.balance > 0), d => d.minPayment || 0);
+  const linked = new Set(S.debts.map(d => d.id));
+  const fromEvents = U.sum(S.events.filter(e => e.type === 'expense' && e.recurring && e.categoryId === 'credit' && !linked.has(e.debtId)), e => e.amount);
+  const pay = fromDebts + fromEvents;
+  return { pay, income: inc, ratio: inc ? pay / inc : 0 };
+}
+
+
+// Обычная неделя переменных трат: медиана последних 4 полных недель
+export function usualWeek(S) {
+  const days = variableDaily(S, 28);
+  if (days.length < 14) return 0;
+  const weeks = [];
+  for (let i = days.length; i >= 7; i -= 7) weeks.push(U.sum(days.slice(i - 7, i), d => d.v));
+  return U.median(weeks);
+}
+
+// ---------- Серия «без лишних трат» с заморозками, опыт, уровни, награды ----------
+const wantSpendByDay = (S, from, to) => {
+  const m = {};
+  for (const x of S.transactions) {
+    if (x.type !== 'expense' || x.date < from || x.date > to || isFamily(acc(S, x.accountId))) continue;
+    if (cat(S, x.categoryId)?.group !== 'want' || cat(S, x.categoryId)?.excluded) continue;
+    m[x.date] = (m[x.date] || 0) + txSpend(S, x);
+  }
+  return m;
+};
+// Каждые 7 дней подряд дают «заморозку» (максимум 2): один день с лишней тратой не обнуляет серию
+export function wantStreak(S) {
+  const t = U.today(), start = trackingStart(S);
+  const from = U.addDays(t, -180) > start ? U.addDays(t, -180) : start;
+  const m = wantSpendByDay(S, from, t);
+  let cur = 0, best = 0, freezes = 0, used = [], clean = 0;
+  for (let d = from; d < t; d = U.addDays(d, 1)) {
+    if ((m[d] || 0) < 0.5) { cur++; clean++; if (cur % 7 === 0 && freezes < 2) freezes++; }
+    else if (freezes > 0 && cur > 0) { freezes--; used.push(d); }
+    else cur = 0;
+    best = Math.max(best, cur);
+  }
+  const todayClean = (m[t] || 0) < 0.5;
+  return { current: cur + (todayClean ? 1 : 0), past: cur, best: Math.max(best, cur + (todayClean ? 1 : 0)), freezes, used, todayClean, cleanDays: clean };
+}
+export const LEVELS = ['Новичок', 'Внимательный', 'Экономный', 'Бережливый', 'Планировщик', 'Хозяин бюджета', 'Мастер копилки', 'Финансовый стратег', 'Гуру', 'Легенда Кармана'];
+export function rewards(S) {
+  const t = U.today(), start = trackingStart(S);
+  const ds = dayStats(S, start, t);
+  const ws = wantStreak(S), ns = noSpendStreak(S);
+  const won = (S.challenges || []).filter(c => c.won);
+  const deposits = (S.challenges || []).reduce((n, c) => n + Object.keys(c.marks || {}).length, 0);
+  const xp = ds.zeroDays * 10 + ws.cleanDays * 4 + U.sum(won, c => c.xp || Math.min(300, (c.days || 7) * 7)) + deposits * 5
+    + S.transactions.filter(x => x.type === 'transfer' && isDeposit(acc(S, x.toAccountId))).length * 5;
+  let level = 0;
+  while (level < LEVELS.length - 1 && xp >= 50 * (level + 1) * (level + 2)) level++;
+  const need = 50 * (level + 1) * (level + 2), prev = level ? 50 * level * (level + 1) : 0;
+  const avg = avgMonthly(S, 3);
+  const essentials = avg ? avg.need : 0;
+  const fundMonths = essentials ? savingsBalance(S) / essentials : 0;
+  const badges = [
+    { id: 'first0', icon: '🌱', title: 'Первый день без трат', ok: ds.zeroDays >= 1 },
+    { id: 'ns3', icon: '🔥', title: '3 дня подряд без трат', ok: ns.best >= 3 },
+    { id: 'ns7', icon: '🏅', title: 'Неделя без трат', ok: ns.best >= 7 },
+    { id: 'ws14', icon: '🛡️', title: '14 дней без лишних трат', ok: ws.best >= 14 },
+    { id: 'ws30', icon: '👑', title: 'Месяц без лишних трат', ok: ws.best >= 30 },
+    { id: 'ch1', icon: '🏆', title: 'Первый челлендж', ok: won.length >= 1 },
+    { id: 'ch5', icon: '🎖️', title: '5 челленджей', ok: won.length >= 5 },
+    { id: 'pig', icon: '🐷', title: 'Первый перевод в копилку', ok: S.transactions.some(x => x.type === 'transfer' && isDeposit(acc(S, x.toAccountId))) },
+    { id: 'fund1', icon: '🛟', title: 'Подушка на 1 месяц', ok: fundMonths >= 1 },
+    { id: 'fund3', icon: '🏰', title: 'Подушка на 3 месяца', ok: fundMonths >= 3 },
+    { id: 'debt0', icon: '🎉', title: 'Закрыт кредит', ok: S.debts.some(d => d.balance <= 0) },
+    { id: 'save52', icon: '📅', title: '52 недели пройдены', ok: (S.challenges || []).some(c => c.kind === 'save52' && challengeStatus(S, c).done) },
+  ];
+  return { xp, level, levelName: LEVELS[level], next: LEVELS[level + 1] || null, toNext: Math.max(0, need - xp), levelProgress: level >= LEVELS.length - 1 ? 1 : (xp - prev) / (need - prev), badges, streak: ws, fundMonths };
 }

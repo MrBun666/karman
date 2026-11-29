@@ -226,23 +226,30 @@ function vHome() {
     ${deps.length ? `<div class="acc-chip piggy"><span data-a="go" data-to="savings">🐷</span><span class="grow" data-a="go" data-to="savings">Копилка${depFc.perMonth >= 1 && ui.showSav ? ` <span class="small muted">+${money(depFc.perMonth)}/мес</span>` : ''}</span><b data-a="go" data-to="savings">${sv(depFc.now)}</b>${eyeBtn('mini')}</div>` : ''}</div>
   </section>
 
-  <section class="card sts">
+  ${payPromptHtml()}
+  ${sts.mode === 'pay' ? payCardHtml(sts.plan, today, streak) : `<section class="card sts">
     <div class="row"><div class="grow"><div class="muted small">Можно тратить в день</div><div class="big2 ${sts.perDay < 0 ? 'neg' : 'pos'}">${money(sts.perDay)}</div></div>
     <div class="right small muted">до ${U.fmtDate(sts.until)}<br>${sts.days} ${U.plural(sts.days, 'день', 'дня', 'дней')}</div></div>
-    <div class="small muted mt6">${money(sts.bal)} на счетах − ${money(sts.due)} платежей${sts.goals ? ` − ${money(sts.goals)} на цели` : ''}${sts.saved ? ' · копилку не считаю' : ''}</div>
+    <div class="small muted mt6">${money(sts.bal + (sts.spentToday || 0))} на счетах утром − ${money(sts.due)} платежей${sts.goals ? ` − ${money(sts.goals)} на цели` : ''}${sts.saved ? ' · копилку не считаю' : ''}</div>
+    ${todayLimitHtml(sts.perDay, sts.spentToday || 0)}
     <div class="row mt6 small"><span>${today.spending >= 0.5 ? `Сегодня потрачено <b>${money(today.spending)}</b>` : `<span class="pos">🌱 Сегодня пока без трат</span>${streak.current >= 2 ? ` · 🔥 ${streak.current} ${U.plural(streak.current, 'день', 'дня', 'дней')} подряд` : ''}`}</span><a href="#reports" data-a="rep-open" data-k="day">Отчёт за день ›</a></div>
-  </section>
+  </section>`}
+  ${eveningSaveHtml(sts)}
   ${periodCard()}
+  ${gameBarHtml()}
   ${homeChallengeCard()}
   ${homePeopleCard()}
   ${homeBudgetCard()}
 
-  <section class="quick">
+  <section class="quick q8">
     <button data-a="add" data-type="expense"><i>➖</i>Расход</button>
     <button data-a="add" data-type="income"><i>➕</i>Доход</button>
     <button data-a="voice"><i>🎤</i>Голосом</button>
     <button data-a="receipt-menu"><i>🧾</i>Чек</button>
-    <button data-a="import-pdf"><i>📄</i>Kaspi</button>
+    <button data-a="rep-open" data-k="day"><i>📈</i>Отчёты</button>
+    <button data-a="go" data-to="stats"><i>📊</i>Аналитика</button>
+    <button data-a="go" data-to="savings"><i>🐷</i>Копилка</button>
+    <button data-a="import-pdf"><i>📄</i>Выписка</button>
   </section>
 
   ${over.length || up.length ? `<section class="card"><div class="card-h"><h2>Платежи</h2><a href="#cal">Календарь ›</a></div>
@@ -586,7 +593,10 @@ function vDebts() {
   const minSum = U.sum(ds.filter(d => d.balance > 0), d => d.minPayment);
   if (ui.debtExtra == null) ui.debtExtra = Math.max(5000, Math.round(minSum * 0.1 / 1000) * 1000);
   const max = Math.max(100000, Math.ceil(minSum * 2 / 10000) * 10000);
+  const dl = F.debtLoad(S);
   const html = `
+    ${dl.pay && dl.income ? `<div class="card"><div class="row"><span>Долговая нагрузка</span><b class="${dl.ratio >= 0.5 ? 'neg' : dl.ratio >= 0.3 ? 'warn' : 'pos'}">${Math.round(dl.ratio * 100)}% дохода</b></div>${bar(Math.min(1, dl.ratio / 0.5), dl.ratio >= 0.5 ? 'over' : dl.ratio >= 0.3 ? 'warnbar' : 'accent')}
+      <div class="small muted mt6">Платежи ${money(dl.pay)} в месяц при доходе ${money(dl.income)}. Комфортно — до 30%. С 24.11.2025 в Казахстане банки не выдают кредит, если платежи больше 50% дохода.</div></div>` : ''}
     ${ds.length ? `<div class="card list">${ds.map(d => {
       const months = F.debtMonths(d), hasEv = S.events.some(e => e.debtId === d.id);
       return `<div class="tx" data-a="debt-edit" data-id="${d.id}"><div class="ic">🏦</div><div class="grow min0"><div class="t1">${esc(d.name)}</div><div class="sub">${d.rate}% · платёж ${money(d.minPayment)} · ${months >= 600 ? 'не гасится' : `закроется через ${months} мес.`}${hasEv ? ' · 📅' : ''}</div></div><div class="amt">${money(d.balance)}</div></div>`;
@@ -622,7 +632,8 @@ function vStats() {
   const ds = F.dayStats(S, ym + '-01', U.dayInYm(ym, 31));
   const usual = F.usualByCat(S, ym);
   const isCur = ym === U.curYm();
-  const forecast = isCur && ds.trackedDays >= 5 && ds.st.spending > 0 ? ds.avgDay * ds.days.filter(x => !x.before).length : null;
+  const fc = isCur && ds.trackedDays >= 5 ? F.forecastMonth(S, ym) : null;
+  const forecast = fc?.expected || null;
   const mx = Math.max(1, ...months.map(m => Math.max(m.income, m.spending)));
   const W = 320, H = 150, pb = 22, bw = 16, step = W / Math.max(months.length, 1);
   const bars = months.map((m, i) => {
@@ -647,8 +658,11 @@ function vStats() {
     </div>
     <div class="card"><div class="trio"><div><span class="muted small">Доход</span><b class="pos">${money(st.income)}</b></div><div><span class="muted small">Расход</span><b>${money(st.spending)}</b></div><div><span class="muted small">${st.savings < 0 ? 'Из копилки' : 'Отложено'}</span><b>${money(Math.abs(st.savings))}</b></div></div>
     ${st.income ? `<div class="small muted mt6">Остаток месяца: <b class="${st.income - st.spending - st.savings < 0 ? 'neg' : 'pos'}">${money(st.income - st.spending - st.savings)}</b> · ${st.savings >= 0 ? `норма сбережений ${Math.round(st.savings / st.income * 100)}%` : 'в этом месяце из копилки взято больше, чем отложено'}</div>` : ''}
-    ${forecast ? `<div class="small mt6">Прогноз расходов на месяц: <b>${money(forecast)}</b>${usual?.months ? ` <span class="muted">· обычно ${money(usual.spending / usual.k)}</span>` : ''}</div>` : ''}</div>
+    ${forecast ? `<div class="small mt6">Прогноз расходов на месяц: <b>${money(forecast)}</b> <span class="muted">(скорее всего от ${money(fc.low)} до ${money(fc.high)})</span>${usual?.months ? ` <span class="muted">· обычно ${money(usual.spending / usual.k)}</span>` : ''}</div>
+      <div class="small muted">Уже ${money(fc.spent)} + платежи календаря ${money(fc.bills)} + обычные траты до конца месяца ~${money(fc.variable)}</div>` : ''}</div>
 
+    ${flowHtml(ym)}
+    ${incomeHtml(st)}
     ${monthRhythmHtml(ym, ds)}
 
     <div class="card"><div class="card-h"><h2>Куда ушли деньги</h2></div>
@@ -681,6 +695,31 @@ function vStats() {
   return { html };
 }
 
+// Куда ушёл доход месяца
+function flowHtml(ym) {
+  const f = F.incomeFlow(S, ym);
+  if (!f.income) return '';
+  const parts = [['s1', '📅 Обязательные платежи', f.mandatory], ['s1', '🏦 Кредиты', f.credit], ['s3', '🐷 В копилку', f.savings], ['s2', '👤 Переводы людям', f.people], ['s2', '🤝 Дал в долг', f.lent], ['h3', '🛍 Потратил на себя', f.self]];
+  const tot = Math.max(f.income, U.sum(parts, p => p[2]));
+  return `<div class="card"><div class="card-h"><h2>Куда ушёл доход</h2><b class="pos">${money(f.income)}</b></div>
+    <div class="stack">${parts.filter(p => p[2] > 0).map(([c, , v]) => `<i class="${c}" style="flex:${v / tot}"></i>`).join('')}${f.left > 0 ? `<i class="rest" style="flex:${f.left / tot}"></i>` : ''}</div>
+    ${parts.filter(p => p[2] >= 0.5).map(([, n, v]) => `<div class="row li small"><span>${n}</span><span><b>${money(v)}</b> <span class="muted">${Math.round(v / f.income * 100)}%</span></span></div>`).join('')}
+    <div class="row li"><span>${f.left >= 0 ? '✅ Не потрачено из дохода' : '⚠️ Ушло больше, чем пришло'}</span><b class="${f.left >= 0 ? 'pos' : 'neg'}">${money(Math.abs(f.left))}</b></div>
+    ${f.main ? `<div class="row li"><span>🙋 Себе осталось · на ${esc(f.main.name)} ${f.current ? 'сейчас' : 'на конец месяца'}</span><b>${money(f.mainEnd)}</b></div>` : ''}
+    <p class="small muted">«Обязательные» — операции, отмеченные в календаре (аренда, коммуналка, связь…). Добавь их туда на постоянку, чтобы картина была точной.</p></div>`;
+}
+// Откуда доход: по категориям + крупные поступления с кнопкой «Не доход»
+function incomeHtml(st) {
+  if (!st.income) return '';
+  const cats = Object.entries(st.incByCat).sort((a, b) => b[1] - a[1]);
+  const big = st.txs.filter(t => t.type === 'income').sort((a, b) => F.txKzt(S, b) - F.txKzt(S, a)).slice(0, 6);
+  const mx = cats[0]?.[1] || 1;
+  return `<div class="card"><div class="card-h"><h2>Откуда доход</h2><b class="pos">${money(st.income)}</b></div>
+    ${cats.map(([c, v]) => `<div class="cb2"><div class="row"><span>${F.cat(S, c)?.icon || '•'} ${esc(F.catName(S, c))}</span><b>${money(v)}</b></div>${bar(v / mx, 'accent')}</div>`).join('')}
+    <div class="small muted mt12">Крупные поступления:</div>
+    ${big.map(t => `<div class="row li inc-row"><span class="min0" data-a="tx-edit" data-id="${t.id}"><b>${esc(txTitle(t))}</b><span class="small muted"> · ${U.fmtDate(t.date)} · ${esc(F.catName(S, t.categoryId))}</span></span><span class="right"><b class="pos">+${money(F.txKzt(S, t))}</b><button class="btn-mini" data-a="not-income" data-id="${t.id}">Не доход</button></span></div>`).join('')}
+    <p class="small muted">Перевод себе с другой карты или депозита, выданный кредит, возврат долга — это не доход. Нажми «Не доход», и сумма перестанет раздувать доходы.</p></div>`;
+}
 function usualLine(usual, c, v) {
   if (!usual) return '';
   const u = usual.byCat[c] || 0;
@@ -728,7 +767,7 @@ function weekdayHtml() {
   const top = w.avg.indexOf(Math.max(...w.avg)), low = w.avg.indexOf(Math.min(...w.avg));
   const names = ['понедельникам', 'вторникам', 'средам', 'четвергам', 'пятницам', 'субботам', 'воскресеньям'];
   return `<div class="card"><div class="card-h"><h2>По дням недели</h2><span class="small muted">среднее за ${w.days} дн.</span></div>
-    <div class="wdbars">${w.avg.map((v, i) => `<div class="wd ${i === top ? 'top' : ''}"><b>${kfmt(v)}</b><i style="height:${Math.round(v / mx * 70) + 2}px"></i><span>${U.WD_SHORT[i]}</span></div>`).join('')}</div>
+    <div class="wdbars">${w.avg.map((v, i) => `<div class="wkd ${i === top ? 'top' : ''}"><b>${kfmt(v)}</b><i style="height:${Math.round(v / mx * 70) + 2}px"></i><span>${U.WD_SHORT[i]}</span></div>`).join('')}</div>
     <p class="small muted mt6">Больше всего тратишь по ${names[top]} (${money(w.avg[top])}), меньше всего — по ${names[low]} (${money(w.avg[low])}). Дни без трат тоже входят в среднее.</p></div>`;
 }
 // Где чаще всего тратишь за месяц
@@ -953,6 +992,7 @@ function vLearn() {
     <details class="card calc" open><summary>📈 Вклад: сколько будет</summary><form class="form" id="c-dep" autocomplete="off">
       <div class="row2"><label class="field"><span class="lbl">Сейчас, ${U.curSym()}</span><input name="a" inputmode="decimal" value="100000"></label><label class="field"><span class="lbl">Пополнять в месяц, ${U.curSym()}</span><input name="m" inputmode="decimal" value="20000"></label></div>
       <div class="row2"><label class="field"><span class="lbl">Ставка, % годовых</span><input name="r" inputmode="decimal" value="14"></label><label class="field"><span class="lbl">Срок, месяцев</span><input name="n" inputmode="numeric" value="12"></label></div>
+      <label class="field"><span class="lbl">Инфляция, % в год (в РК — 9,2% на октябрь 2026)</span><input name="i" inputmode="decimal" value="9.2"></label>
       <div class="calc-out" id="o-dep"></div></form></details>
     <details class="card calc"><summary>🏦 Кредит: платёж и переплата</summary><form class="form" id="c-loan" autocomplete="off">
       <div class="row2"><label class="field"><span class="lbl">Сумма, ${U.curSym()}</span><input name="a" inputmode="decimal" value="1000000"></label><label class="field"><span class="lbl">Ставка (ГЭСВ), %</span><input name="r" inputmode="decimal" value="24"></label></div>
@@ -974,7 +1014,13 @@ function vLearn() {
           const a = num(f, 'a'), m = num(f, 'm'), r = num(f, 'r') / 1200, n = Math.min(600, Math.round(num(f, 'n')));
           let b = a, put = a;
           for (let i = 0; i < n; i++) { b = b * (1 + r) + m; put += m; }
-          return `<div class="big2 pos">${money(b)}</div><div class="row li small"><span>Вложишь</span><b>${money(put)}</b></div><div class="row li small"><span>Проценты</span><b class="pos">+${money(b - put)}</b></div>`;
+          const inf = num(f, 'i') / 100, years = n / 12;
+          const real = b / Math.pow(1 + inf, years);
+          const effRate = (Math.pow(1 + r, 12) - 1) * 100, realRate = ((1 + effRate / 100) / (1 + inf) - 1) * 100;
+          return `<div class="big2 pos">${money(b)}</div><div class="row li small"><span>Вложишь</span><b>${money(put)}</b></div><div class="row li small"><span>Проценты</span><b class="pos">+${money(b - put)}</b></div>
+            <div class="row li small"><span>Эффективная ставка (с капитализацией)</span><b>${effRate.toFixed(1).replace('.', ',')}%</b></div>
+            <div class="row li small"><span>В сегодняшних деньгах (за вычетом инфляции)</span><b>${money(real)}</b></div>
+            <div class="small ${realRate >= 0 ? 'pos' : 'neg'}">Реальная доходность: ${realRate >= 0 ? '+' : ''}${realRate.toFixed(1).replace('.', ',')}% в год${realRate < 0 ? ' — вклад не защищает от инфляции' : ''}. ${effRate > 0 ? ` По правилу 72 сумма удвоится примерно за ${String(Math.round(72 / effRate * 10) / 10).replace('.', ',')} ${U.plural(Math.round(72 / effRate), 'год', 'года', 'лет')}.` : ''}</div>`;
         },
         loan: f => {
           const a = num(f, 'a'), r = num(f, 'r') / 1200, n = Math.max(1, Math.round(num(f, 'n')));
@@ -1030,7 +1076,7 @@ function vSettings() {
       <h2>Профиль</h2>
       <label class="field"><span class="lbl">Имя</span><input name="name" value="${esc(st.name)}" placeholder="Как к тебе обращаться"></label>
       <div class="row2">
-        <label class="field"><span class="lbl">День зарплаты</span><input name="payday" inputmode="numeric" value="${st.payday || ''}" placeholder="например 5"></label>
+        <div class="field"><span class="lbl">Зарплата и аванс</span><button type="button" class="btn block" data-a="pay-setup">${F.payEvents(S).length ? F.payEvents(S).sort((a, b) => a.pay.localeCompare(b.pay)).reverse().map(e => `${e.pay === 'advance' ? '💵' : '💼'} ${+e.date.slice(8)}-го`).join(' · ') : 'Указать'}</button></div>
         <label class="field"><span class="lbl">Доход в месяц</span><input name="monthlyIncome" inputmode="decimal" value="${st.monthlyIncome || ''}" placeholder="для «часов работы»"></label>
       </div>
       <label class="field"><span class="lbl">Счёт для быстрого ввода</span>${accChips('defaultAccount', st.defaultAccount)}</label>
@@ -1088,9 +1134,8 @@ function vSettings() {
       $('#setf', v).onsubmit = e => {
         e.preventDefault();
         const f = e.target;
-        const pd = parseInt(fv(f, 'payday'));
         Object.assign(S.settings, {
-          name: fv(f, 'name').trim(), payday: pd >= 1 && pd <= 31 ? pd : null,
+          name: fv(f, 'name').trim(),
           monthlyIncome: U.parseAmount(fv(f, 'monthlyIncome')) || null,
           defaultAccount: fv(f, 'defaultAccount') || S.settings.defaultAccount,
           apiKey: fv(f, 'apiKey').trim(), model: readModel(f),
@@ -1107,6 +1152,201 @@ function readModel(f) {
   if (/^[a-z0-9][a-z0-9._-]{2,80}$/i.test(id)) return id;
   if (id) toast('Странный ID модели — оставил бесплатную');
   return AI.FREE_IDS[0];
+}
+
+// ============ Потяни вниз — обновить всё ============
+// Отметить в календаре платежи и зарплату по уже записанным операциям (за 45 дней)
+function relinkRecent() {
+  const from = U.addDays(U.today(), -45);
+  const list = S.transactions.filter(t => t.date >= from && t.type !== 'transfer' && !t.eventId && t.source !== 'calendar' && !F.isFamily(F.acc(S, t.accountId)));
+  F.routeImport(S, list);
+  let n = 0;
+  for (const t of list) { for (const r of t._route || []) if (r.kind === 'event' && applyRoute(t, r)) n++; delete t._route; }
+  return n;
+}
+let refreshing = false;
+async function refreshAll() {
+  if (refreshing) return;
+  refreshing = true;
+  const before = S.transactions.length;
+  try {
+    if (N.isNative) { processPushQueue(); await handleNativeShared(); syncDriveStatus(); }
+    const linked = relinkRecent();
+    await Promise.race([updateRates(S.accounts.some(a => F.accCur(a) !== F.base(S)), true), new Promise(r => setTimeout(r, 5000))]);
+    lastUpdateCheck = 0;
+    if (N.isNative) checkApkUpdate(); else swReg?.update().catch(() => { });
+    save(); syncNative(); pushSnapshot(true);
+    refresh();
+    const added = S.transactions.length - before;
+    toast(added || linked ? `Обновлено: ${added ? `новых операций ${added}` : ''}${added && linked ? ', ' : ''}${linked ? `отмечено в календаре ${linked}` : ''}` : 'Всё актуально ✓');
+  } catch (e) { toast('Не удалось обновить: ' + e.message); }
+  finally { refreshing = false; }
+}
+function setupPullToRefresh() {
+  const ind = document.createElement('div');
+  ind.id = 'ptr';
+  ind.innerHTML = '<div class="ptr-c"><span class="ptr-i">↓</span></div>';
+  document.body.append(ind);
+  const TH = 70, MAX = 110;
+  let y0 = null, dy = 0, active = false;
+  const set = (h, state) => {
+    ind.style.transform = `translate(-50%, ${Math.min(h, MAX) - 50}px)`;
+    ind.style.opacity = Math.min(1, h / 40);
+    ind.className = state || '';
+    const ic = $('.ptr-i', ind);
+    ic.textContent = state === 'ptr-loading' ? '↻' : '↓';
+    ic.style.transform = state ? '' : `rotate(${Math.min(180, h / TH * 180)}deg)`;
+  };
+  const reset = () => { ind.style.transition = 'transform .2s, opacity .2s'; set(0); setTimeout(() => { ind.style.transition = ''; }, 220); };
+  document.addEventListener('touchstart', e => {
+    if (refreshing || sheets.length || window.scrollY > 0 || e.touches.length > 1 || document.querySelector('.lock')) { y0 = null; return; }
+    if (e.target.closest('input, textarea, select, .chart, .hm-grid, .chips.scroll')) { y0 = null; return; }
+    y0 = e.touches[0].clientY; dy = 0; active = false;
+  }, { passive: true });
+  document.addEventListener('touchmove', e => {
+    if (y0 == null) return;
+    dy = e.touches[0].clientY - y0;
+    if (dy <= 0 || window.scrollY > 0) { if (active) reset(); active = false; return; }
+    active = true;
+    e.preventDefault(); // не даём странице «ехать», пока тянем
+    const h = dy * 0.5;
+    set(h, h >= TH ? 'ptr-ready' : '');
+  }, { passive: false });
+  document.addEventListener('touchend', async () => {
+    if (y0 == null || !active) { y0 = null; return; }
+    const h = dy * 0.5;
+    y0 = null; active = false;
+    if (h < TH) { reset(); return; }
+    ind.style.transition = 'transform .2s'; set(TH, 'ptr-loading');
+    const t0 = Date.now();
+    await refreshAll();
+    await new Promise(r => setTimeout(r, Math.max(0, 600 - (Date.now() - t0))));
+    reset();
+  });
+  window.__karmanRefresh = refreshAll;
+}
+
+// Лимит на сегодня: сколько потрачено из дневного лимита
+function todayLimitHtml(perDay, spent) {
+  if (!(perDay > 0)) return '';
+  const left = perDay - spent;
+  return `<div class="mt6"><div class="row small"><span>Сегодня ${spent >= 0.5 ? `потрачено ${money(spent)} из ${money(perDay)}` : 'ещё ничего не потрачено'}</span><b class="${left < 0 ? 'neg' : 'pos'}">${left < 0 ? 'перерасход ' + money(-left) : 'осталось ' + money(left)}</b></div>${bar(spent / perDay, left < 0 ? 'over' : 'accent')}
+    <div class="small muted">Не потратишь — остаток перейдёт на следующие дни и лимит вырастет.</div></div>`;
+}
+// Вечером: уложился в лимит — предложить отложить сэкономленное
+function eveningSaveHtml(sts) {
+  const t = U.today();
+  if (new Date().getHours() < 19 || S.dismissed['eve:' + t] || !(sts.perDay > 0)) return '';
+  const left = Math.floor((sts.perDay - (sts.spentToday || 0)) / 100) * 100;
+  if (left < 500) return '';
+  const half = Math.floor(left / 2 / 100) * 100;
+  return `<section class="card tip lvl-good"><div class="ic">🌙</div><div class="grow"><b>Сегодня ты уложился: осталось ${money(left)}</b>
+    <div class="small">Остаток перейдёт на следующие дни — завтра лимит будет больше. Или отложи часть в копилку, чтобы деньги точно не «растворились».</div>
+    <div class="row gap mt6"><button class="btn primary small" data-a="eve-save" data-v="${left}">Отложить ${money(left)}</button>${half >= 500 ? `<button class="btn small" data-a="eve-save" data-v="${half}">Половину</button>` : ''}<button class="btn ghost small" data-a="eve-skip">Пусть переходит</button></div></div></section>`;
+}
+// Уровень, опыт, серия без лишних трат
+function gameBarHtml() {
+  if (S.transactions.length < 3) return '';
+  const r = F.rewards(S);
+  return `<section class="card gamebar" data-a="go" data-to="challenges"><div class="row"><div class="lvl">${r.level + 1}</div><div class="grow"><b>${esc(r.levelName)}</b> <span class="small muted">· ${r.xp} XP${r.next ? ` · до «${esc(r.next)}» ${r.toNext}` : ''}</span>${bar(r.levelProgress, 'accent')}</div>
+    <div class="right small"><b>🔥 ${r.streak.current}</b><br><span class="muted">${r.streak.freezes ? '❄️'.repeat(r.streak.freezes) : 'без лишних'}</span></div></div></section>`;
+}
+
+// ============ Зарплата и аванс ============
+const payWord = x => x?.kind === 'advance' ? 'аванс' : 'зарплату';
+function payCardHtml(p, today, streak) {
+  const seg = [['s1', p.mandatory - (p.unpaid || 0) + p.credit], ['s3', p.savings], ['s2', p.people + p.lent], ['h3', p.spentSelf]];
+  const tot = Math.max(1, U.sum(seg, x => Math.max(0, x[1])));
+  const ln = (icon, name, v, extra = '') => v >= 0.5 ? `<div class="row li small"><span>${icon} ${name}${extra}</span><b>${money(v)}</b></div>` : '';
+  const nx = p.next, mn = p.main?.name || 'основном счёте';
+  const paid = p.mandatory - p.unpaid;
+  return `<section class="card sts pay">
+    <div class="small muted">${p.received ? `С ${p.last?.kind === 'advance' ? 'аванса' : 'зарплаты'} ${U.fmtDate(p.start)} пришло` : `Ждём ${payWord(p.last)} ${U.fmtDate(p.start)} · ~`}</div>
+    <div class="big2 pos">${money(p.received || p.expected)}</div>
+    <div class="small muted">Куда ушло с ${U.fmtDate(p.start)}:</div>
+    <div class="stack mt6">${seg.filter(x => x[1] > 0).map(([c, v]) => `<i class="${c}" style="flex:${v / tot}"></i>`).join('')}</div>
+    ${ln('📅', 'Обязательные платежи', paid)}
+    ${ln('🏦', 'Кредиты', p.credit)}
+    ${ln('🐷', 'В копилку', p.savings)}
+    ${ln('👤', 'Переводы людям', p.people)}
+    ${ln('🤝', 'Дал в долг', p.lent)}
+    ${ln('🛍', 'Потратил на себя', p.spentSelf)}
+    <div class="row li"><span>🙋 <b>Себе осталось</b> <span class="small muted">· на ${esc(mn)}</span></span><b class="${p.mainBal < 0 ? 'neg' : ''}">${money(p.mainBal)}</b></div>
+    ${p.unpaid >= 0.5 ? `<div class="row li small"><span>📅 Ещё оплатить до ${nx?.kind === 'advance' ? 'аванса' : 'зарплаты'}: ${p.toPay.slice(0, 3).map(o => `${esc(o.ev.title)} ${U.fmtDate(o.date)}`).join(', ')}${p.toPay.length > 3 ? '…' : ''}</span><b class="neg">−${money(p.unpaid)}</b></div>` : ''}
+    <div class="row mt12"><div class="grow"><div class="muted small">Можно тратить в день</div><div class="big2 ${p.perDay < 0 ? 'neg' : 'pos'}">${money(p.perDay)}</div>
+      <div class="small muted">${money(p.free + p.spentToday)} на ${p.days} ${U.plural(p.days, 'день', 'дня', 'дней')}, считая с утра</div></div>
+      <div class="right small">${nx ? `<b>${nx.kind === 'advance' ? '💵 Аванс' : '💼 Зарплата'}</b><br>${U.fmtDate(nx.date)}<br><span class="muted">через ${p.days} ${U.plural(p.days, 'день', 'дня', 'дней')}</span><br><span class="muted">~${money(nx.amount)}</span>` : `до ${U.fmtDate(p.nextDate)}`}</div></div>
+    ${todayLimitHtml(p.perDay, p.spentToday)}
+    ${p.free < 0 ? `<div class="small neg mt6">На ${esc(mn)} не хватает на обязательные платежи до выплаты: −${money(-p.free)}.</div>` : ''}
+    <div class="small muted mt6">Было на ${esc(mn)} перед ${p.last?.kind === 'advance' ? 'авансом' : 'зарплатой'}: ${money(p.before)} → сейчас ${money(p.mainBal)}</div>
+    <div class="row mt6 small"><span>${today.spending >= 0.5 ? `Сегодня потрачено <b>${money(today.spending)}</b>` : `<span class="pos">🌱 Сегодня пока без трат</span>${streak.current >= 2 ? ` · 🔥 ${streak.current} ${U.plural(streak.current, 'день', 'дня', 'дней')} подряд` : ''}`}</span><a href="#settings" data-a="pay-setup">Зарплата ›</a></div>
+  </section>`;
+}
+const spendableNow = () => F.spendableBalance(S);
+// Нашли зарплату в истории, но она не настроена — предлагаем сохранить
+function payPromptHtml() {
+  if (F.payEvents(S).length || S.dismissed['paysetup']) return '';
+  const d = F.detectPay(S);
+  if (!d) return S.transactions.length > 20 ? `<section class="card tip lvl-info"><div class="ic">💼</div><div class="grow"><b>Укажи дни зарплаты и аванса</b><div class="small">Буду считать от них: сколько пришло, куда ушло и сколько осталось себе до следующей выплаты.</div>
+    <div class="row gap mt6"><button class="btn primary small" data-a="pay-setup">Указать</button><button class="btn ghost small" data-a="pay-dismiss">Не сейчас</button></div></div></section>` : '';
+  return `<section class="card tip lvl-good"><div class="ic">💼</div><div class="grow"><b>Нашёл твою зарплату</b>
+    <div class="small">Зарплата приходит около <b>${d.salary.day}-го</b> (~${money(d.salary.amount)})${d.advance ? `, аванс — около <b>${d.advance.day}-го</b> (~${money(d.advance.amount)})` : ''}. Покажу, куда уходят деньги с каждой выплаты, а «можно тратить» буду считать от остатка на ${esc(F.mainAccount(S)?.name || 'Kaspi Gold')} до следующей выплаты.</div>
+    <div class="row gap mt6"><button class="btn primary small" data-a="pay-accept">Да, сохранить</button><button class="btn small" data-a="pay-setup">Изменить</button><button class="btn ghost small" data-a="pay-dismiss">✕</button></div></div></section>`;
+}
+function openPaySetup() {
+  const sal = F.payEvents(S).find(e => e.pay === 'salary'), adv = F.payEvents(S).find(e => e.pay === 'advance');
+  const d = F.detectPay(S);
+  const v = { sd: sal ? +sal.date.slice(8) : d?.salary.day || S.settings.payday || '', sa: sal?.amount || d?.salary.amount || '', ad: adv ? +adv.date.slice(8) : d?.advance?.day || '', aa: adv?.amount || d?.advance?.amount || '' };
+  const html = `<form class="form" id="payf" autocomplete="off">
+    ${d && !sal ? `<p class="small pos">По истории: зарплата ~${d.salary.day}-го, ${money(d.salary.amount)}${d.advance ? `; аванс ~${d.advance.day}-го, ${money(d.advance.amount)}` : ''}.</p>` : ''}
+    <div class="row2"><label class="field"><span class="lbl">💼 Зарплата: число</span><input name="sd" inputmode="numeric" value="${v.sd}" placeholder="5"></label>
+    <label class="field"><span class="lbl">Сумма, ${U.curSym()}</span><input name="sa" inputmode="decimal" value="${v.sa}" placeholder="350000"></label></div>
+    <div class="row2"><label class="field"><span class="lbl">💵 Аванс: число</span><input name="ad" inputmode="numeric" value="${v.ad}" placeholder="нет"></label>
+    <label class="field"><span class="lbl">Сумма, ${U.curSym()}</span><input name="aa" inputmode="decimal" value="${v.aa}" placeholder="—"></label></div>
+    <div class="field"><span class="lbl">Где лежат деньги «себе» (основной счёт)</span>${accChips('main', F.mainAccount(S)?.id, null)}</div>
+    <label class="check"><input type="checkbox" name="mode" ${S.settings.payMode !== 'balance' ? 'checked' : ''}><span>Считать «можно тратить» от зарплаты: остаток на основном счёте минус платежи календаря до следующей выплаты (иначе — от всех карт и наличных)</span></label>
+    <p class="small muted">Зарплата и аванс появятся в календаре. Когда деньги придут (уведомление Kaspi или выписка), приложение отметит это само.</p>
+    <div class="actions">${sal ? '<button type="button" class="btn ghost danger" data-del>Убрать</button>' : ''}<button class="btn primary grow">Сохранить</button></div></form>`;
+  sheet(html, {
+    title: 'Зарплата и аванс', onMount(r, close) {
+      const f = $('#payf', r);
+      $('[data-del]', r)?.addEventListener('click', () => { S.events = S.events.filter(e => !e.pay); S.dismissed['paysetup'] = true; close(); commit('Зарплата убрана из календаря'); });
+      f.onsubmit = e => {
+        e.preventDefault();
+        const sd = parseInt(fv(f, 'sd')), sa = U.parseAmount(fv(f, 'sa')), ad = parseInt(fv(f, 'ad')), aa = U.parseAmount(fv(f, 'aa'));
+        if (!(sd >= 1 && sd <= 31) || !(sa > 0)) { toast('Укажи число и сумму зарплаты'); return; }
+        const n = savePaySchedule({ salary: { day: sd, amount: sa }, advance: ad >= 1 && ad <= 31 && aa > 0 ? { day: ad, amount: aa } : null });
+        S.settings.payMode = fc(f, 'mode') ? 'pay' : 'balance';
+        S.settings.mainAccount = fv(f, 'main') || S.settings.mainAccount;
+        close(); commit(`Сохранено${n ? `. Отмечено прошлых выплат: ${n}` : ''}`);
+      };
+    },
+  });
+}
+// Зарплата и аванс — регулярные поступления в календаре (pay: 'salary' | 'advance')
+function savePaySchedule({ salary, advance }) {
+  const t = U.today(), ym = U.curYm();
+  const upsert = (kind, cfg, title) => {
+    let ev = S.events.find(e => e.pay === kind);
+    if (!cfg) { if (ev) S.events = S.events.filter(e => e !== ev); return null; }
+    // начинаем с прошлого месяца, чтобы отметить уже пришедшие выплаты
+    const date = U.dayInYm(U.addMonthsYm(ym, -1), cfg.day);
+    if (!ev) { ev = { id: U.uid(), type: 'income', categoryId: 'salary', accountId: 'kaspi', recurring: true, months: null, paid: {}, skipped: {}, note: '', created: Date.now(), pay: kind }; S.events.push(ev); }
+    Object.assign(ev, { title, amount: cfg.amount, date: ev.date && ev.date < date ? ev.date.slice(0, 8) + String(Math.min(cfg.day, 28)).padStart(2, '0') : date });
+    ev.date = U.dayInYm(ev.date.slice(0, 7), cfg.day);
+    return ev;
+  };
+  const evs = [upsert('salary', salary, 'Зарплата'), upsert('advance', advance, 'Аванс')].filter(Boolean);
+  S.settings.payday = salary.day;
+  // отмечаем уже пришедшие выплаты: поступление ±5 дней от даты, сумма ±35%
+  let n = 0;
+  const used = new Set(S.events.flatMap(e => Object.values(e.paid || {})));
+  for (const o of F.occurrencesBetween(S, U.addMonthsYm(ym, -1) + '-01', t).filter(o => o.ev.pay && F.isOpen(o))) {
+    const tx = S.transactions.filter(x => x.type === 'income' && !used.has(x.id) && !F.cat(S, x.categoryId)?.excluded && Math.abs(U.daysBetween(x.date, o.date)) <= 5 && Math.abs(F.txKzt(S, x) - o.ev.amount) <= o.ev.amount * 0.35)
+      .sort((a, b) => Math.abs(U.daysBetween(a.date, o.date)) - Math.abs(U.daysBetween(b.date, o.date)))[0];
+    if (tx) { o.ev.paid[o.ym] = tx.id; tx.eventId = o.ev.id; if (/other_inc|p2p_in/.test(tx.categoryId)) tx.categoryId = 'salary'; used.add(tx.id); n++; }
+  }
+  return n;
 }
 
 // ============ Копилка и депозиты ============
@@ -1202,19 +1442,43 @@ function homeChallengeCard() {
 function vChallenges() {
   const active = (S.challenges || []).filter(c => !c.closed);
   const won = (S.challenges || []).filter(c => c.closed && c.won).length;
+  const r = F.rewards(S);
+  const sk = r.streak;
+  const tplCard = (c, i) => `<div class="tx"><div class="ic">${c.icon}</div><div class="grow min0"><div class="t1">${esc(c.title)}</div><div class="sub">${esc(c.text)}</div></div><button class="btn-mini" data-a="ch-start" data-i="${i}" ${active.some(a => a.title === c.title) ? 'disabled' : ''}>Начать</button></div>`;
   const html = `
+    <div class="card gamehead"><div class="row"><div class="lvl big">${r.level + 1}</div><div class="grow"><div class="small muted">Уровень</div><b>${esc(r.levelName)}</b><div class="small muted">${r.xp} XP${r.next ? ` · до «${esc(r.next)}» ещё ${r.toNext} XP` : ' · максимальный уровень'}</div></div></div>${bar(r.levelProgress, 'accent')}
+      <div class="trio mt12"><div><span class="muted small">Серия без лишних трат</span><b>🔥 ${sk.current} ${U.plural(sk.current, 'день', 'дня', 'дней')}</b></div><div><span class="muted small">Заморозки</span><b>${sk.freezes ? '❄️'.repeat(sk.freezes) : '—'}</b></div><div><span class="muted small">Лучшая серия</span><b>${sk.best}</b></div></div>
+      <p class="small muted">«Без лишних трат» — день без покупок на желания (кафе, развлечения, одежда…). Каждые 7 дней подряд дают ❄️ заморозку (до 2): один «сорвавшийся» день не обнулит серию.${sk.used.length ? ` Заморозки уже спасали серию ${sk.used.length} раз.` : ''}</p>
+      <p class="small muted">Опыт: день без трат +10, день без лишних трат +4, взнос в копилку +5, выполненный челлендж +50…300.</p></div>
+    <div class="card"><div class="card-h"><h2>Награды</h2><span class="small muted">${r.badges.filter(b => b.ok).length} из ${r.badges.length}</span></div>
+      <div class="badges">${r.badges.map(b => `<div class="bdg ${b.ok ? 'ok' : ''}" title="${esc(b.title)}"><i>${b.icon}</i><span>${esc(b.title)}</span></div>`).join('')}</div></div>
     ${active.map(ch => {
       const st = F.challengeStatus(S, ch);
-      return `<div class="card ch ${st.failed ? 'failed' : st.done ? 'won' : ''}"><div class="row"><div class="gi">${ch.icon}</div><div class="grow"><b>${esc(ch.title)}</b><div class="small muted">${U.fmtDate(ch.start)} – ${U.fmtDate(st.end)}</div></div></div>
+      const dep = ch.kind === 'save52' || ch.kind === 'envelopes';
+      return `<div class="card ch ${st.failed ? 'failed' : st.done ? 'won' : ''}"><div class="row"><div class="gi">${ch.icon}</div><div class="grow"><b>${esc(ch.title)}</b><div class="small muted">${dep ? `с ${U.fmtDate(ch.start)} · отложено ${money(st.saved)} из ${money(st.goal)}` : `${U.fmtDate(ch.start)} – ${U.fmtDate(st.end)}`}</div></div></div>
         ${bar(st.progress, st.failed ? 'over' : 'accent')}
-        <div class="small mt6">${st.done ? '🏆 <b>Выполнено!</b>' : st.failed ? `<span class="neg">${esc(st.note)}</span>` : ch.kind === 'nospend' ? esc(st.note) : `День ${st.passed} из ${ch.days}${st.ok != null ? ` · в лимите ${st.ok}` : ''}`}${st.saved >= 100 ? ` · сэкономлено ≈ ${money(st.saved)}` : ''}</div>
-        <div class="row gap mt6">${st.done ? `<button class="btn primary small grow" data-a="ch-close" data-id="${ch.id}" data-won="1">Забрать награду 🏆</button>` : st.failed ? `<button class="btn small grow" data-a="ch-restart" data-id="${ch.id}">Начать заново</button>` : ''}<button class="btn ghost small" data-a="ch-close" data-id="${ch.id}">${st.done ? 'Скрыть' : 'Сдаться'}</button></div></div>`;
+        <div class="small mt6">${st.done ? '🏆 <b>Выполнено!</b>' : st.failed ? `<span class="neg">${esc(st.note)}</span> <span class="muted">— это нормально, начни заново.</span>` : st.note || `День ${st.passed} из ${ch.days}${st.ok != null ? ` · в лимите ${st.ok}` : ''}`}${!dep && st.saved >= 100 ? ` · сэкономлено ≈ ${money(st.saved)}` : ''}</div>
+        <div class="row gap mt6">
+          ${dep && !st.done ? (ch.kind === 'save52' ? (st.dueNow ? `<button class="btn primary small grow" data-a="ch-mark" data-id="${ch.id}">Отложил ${money(st.weekAmount)} за неделю ${st.week}</button>` : '<span class="small pos grow">✓ На этой неделе отложено</span>') : (st.dueNow ? `<button class="btn primary small grow" data-a="ch-draw" data-id="${ch.id}">✉️ Вытянуть конверт</button>` : '<span class="small pos grow">✓ Сегодня конверт уже отложен</span>')) : ''}
+          ${st.done ? `<button class="btn primary small grow" data-a="ch-close" data-id="${ch.id}" data-won="1">Забрать награду 🏆</button>` : st.failed ? `<button class="btn small grow" data-a="ch-restart" data-id="${ch.id}">Начать заново</button>` : ''}
+          ${!dep && (st.done || st.passed >= 3) && st.saved >= 500 ? `<button class="btn small" data-a="ch-save" data-id="${ch.id}" data-v="${Math.round(st.saved / 100) * 100}">🐷 Отложить ${money(Math.round(st.saved / 100) * 100)}</button>` : ''}
+          <button class="btn ghost small" data-a="ch-close" data-id="${ch.id}">${st.done ? 'Скрыть' : dep ? 'Остановить' : 'Сдаться'}</button></div></div>`;
     }).join('')}
     ${won ? `<p class="center small">🏆 Выполнено челленджей: <b>${won}</b></p>` : ''}
-    <h2 class="sec">${active.length ? 'Ещё челленджи' : 'Выбери челлендж'}</h2>
-    <div class="card list">${F.CHALLENGES.map((c, i) => `<div class="tx"><div class="ic">${c.icon}</div><div class="grow min0"><div class="t1">${esc(c.title)}</div><div class="sub">${esc(c.text)}</div></div><button class="btn-mini" data-a="ch-start" data-i="${i}" ${active.some(a => a.title === c.title) ? 'disabled' : ''}>Начать</button></div>`).join('')}</div>
-    <p class="small muted">Приложение само следит по твоим тратам: записи из Kaspi и ручные. Срыв не страшен — начни заново.</p>`;
+    <h2 class="sec">Тратить меньше — проверяется само по тратам</h2>
+    <div class="card list">${F.CHALLENGES.map((c, i) => c.deposit ? '' : tplCard(c, i)).join('')}</div>
+    <h2 class="sec">Копить — отмечаешь, когда отложил</h2>
+    <div class="card list">${F.CHALLENGES.map((c, i) => c.deposit ? tplCard(c, i) : '').join('')}</div>
+    <p class="small muted">Сэкономленное в челлендже лучше сразу отложить в копилку — иначе оно незаметно потратится. Лучший день для старта — понедельник или 1-е число.</p>`;
   return { html };
+}
+
+// Взнос накопительного челленджа: отметка + перевод в копилку
+function challengeDeposit(ch, key, amount) {
+  (ch.marks ||= {})[key] = { date: U.today(), amount };
+  const dep = F.depositAcc(S), from = (F.mainAccount(S) || {}).id || spendAcc();
+  if (dep) S.transactions.push({ id: U.uid(), type: 'transfer', amount: F.toAccAmount(S, from, amount), accountId: from, toAccountId: dep.id, date: U.today(), note: `${ch.title}`, source: 'manual', created: Date.now() });
+  commit(`✓ +${money(amount)} в копилку · +5 XP${dep ? '' : '. Добавь копилку — буду записывать переводы'}`);
 }
 
 // ============ Семья ============
@@ -1330,7 +1594,7 @@ async function changeBase(to) {
 }
 
 // ============ Курсы валют ============
-async function updateRates(force = false) {
+async function updateRates(force = false, silent = false) {
   const need = S.accounts.some(a => !F.isFamily(a) && F.accCur(a) !== F.base(S) && !a.fx);
   if (!force && (!need || S.rates?.date === U.today())) return;
   const tries = [
@@ -1345,11 +1609,11 @@ async function updateRates(force = false) {
       if (!kzt.USD) continue;
       S.rates = { date: U.today(), kzt };
       save(); refresh();
-      if (force) toast(`Курсы обновлены: 1 $ = ${U.num(kzt.USD)} ₸`);
+      if (force && !silent) toast(`Курсы обновлены: 1 $ = ${U.num(kzt.USD)} ₸`);
       return;
     } catch { /* следующий источник */ }
   }
-  if (force) toast('Не удалось загрузить курсы — проверь интернет или укажи курс в счёте вручную');
+  if (force && !silent) toast('Не удалось загрузить курсы — проверь интернет или укажи курс в счёте вручную');
 }
 function ratesLine() {
   const curs = [...new Set(S.accounts.filter(a => !F.isFamily(a)).map(F.accCur).filter(c => c !== F.base(S)))];
@@ -2655,6 +2919,42 @@ const A = {
       },
     });
   },
+  'pay-setup': () => openPaySetup(),
+  'pay-dismiss': () => { S.dismissed['paysetup'] = true; commit(); },
+  'pay-accept': () => {
+    const d = F.detectPay(S);
+    if (!d) return;
+    const n = savePaySchedule(d);
+    S.settings.payMode = 'pay';
+    commit(`Сохранено: зарплата ${d.salary.day}-го${d.advance ? `, аванс ${d.advance.day}-го` : ''}${n ? `. Отмечено выплат: ${n}` : ''}`);
+  },
+  'not-income': el => {
+    const t = S.transactions.find(x => x.id === el.dataset.id);
+    if (!t) return;
+    sheet(`<p class="small">${esc(txTitle(t))} · +${money(F.txKzt(S, t))} · ${U.fmtDate(t.date)}</p><div class="menu">
+      <button data-c="own_in"><i>🔄</i>Перевод со своего счёта</button><button data-c="borrow_in"><i>🫴</i>Кредит или взял в долг</button>
+      <button data-c="lend_back"><i>🤝</i>Мне вернули долг</button><button data-c="cashback"><i>↩️</i>Возврат за покупку</button></div>
+      <p class="small muted">Первые три не считаются доходом. Возврат за покупку остаётся доходом «Кэшбэк и возвраты».</p>`, {
+      title: 'Что это за поступление?', onMount(r, close) {
+        $$('[data-c]', r).forEach(b => b.onclick = () => {
+          t.categoryId = b.dataset.c;
+          const key = F.normalizeMerchant(t.merchant || t.note);
+          let same = [];
+          if (key) { S.rules[key] = t.categoryId; same = S.transactions.filter(x => x !== t && x.type === 'income' && F.normalizeMerchant(x.merchant || x.note) === key && x.categoryId !== t.categoryId); }
+          close();
+          commit('Сохранено', same.length ? { label: `Ещё ${same.length} таких же`, fn: () => { same.forEach(x => { x.categoryId = t.categoryId; }); commit(`Обновлено: ${same.length}`); } } : undefined);
+        });
+      },
+    });
+  },
+  'eve-save': el => {
+    const v = +el.dataset.v, dep = F.depositAcc(S), from = (F.mainAccount(S) || {}).id || spendAcc();
+    S.dismissed['eve:' + U.today()] = true;
+    if (!dep) { commit(); toast('Сначала добавь копилку — депозит, куда откладываешь'); openAccForm(null, { kind: 'deposit', icon: '🐷', name: 'Kaspi Депозит' }); return; }
+    S.transactions.push({ id: U.uid(), type: 'transfer', amount: F.toAccAmount(S, from, v), accountId: from, toAccountId: dep.id, date: U.today(), note: 'Сэкономил за день', source: 'manual', created: Date.now() });
+    commit(`🐷 Отложено ${money(v)}. Переведи столько же в Kaspi на депозит`);
+  },
+  'eve-skip': () => { S.dismissed['eve:' + U.today()] = true; commit('Остаток перейдёт на следующие дни'); },
   'sav-toggle': () => { ui.showSav = !ui.showSav; refresh(); },
   'dep-import': async () => { const f = await pickFile('application/pdf,.pdf'); if (f) importKaspiPdf(f); },
   'dep-add': () => openAccForm(null, { kind: 'deposit', icon: '🐷', name: 'Kaspi Депозит' }),
@@ -2681,16 +2981,48 @@ const A = {
   },
   'ch-start': el => {
     const c = F.CHALLENGES[+el.dataset.i];
-    S.challenges.push({ id: U.uid(), kind: c.kind, cat: c.cat || null, limit: c.limit || null, target: c.target || null, days: c.days, icon: c.icon, title: c.title, start: U.today() });
-    commit(`Старт: ${c.title}. Удачи! 💪`);
+    const ch = { id: U.uid(), kind: c.kind, cat: c.cat || null, limit: c.limit || null, target: c.target || null, skips: c.skips ?? null, days: c.days, icon: c.icon, title: c.title, start: U.today() };
+    if (c.kind === 'weekcap') {
+      const base = F.usualWeek(S);
+      if (!base) { toast('Нужно хотя бы 2 недели записанных трат, чтобы посчитать обычную неделю'); return; }
+      ch.base = base; ch.limit = Math.round(base * c.pct / 100) * 100;
+    }
+    if (c.kind === 'save52' || c.kind === 'envelopes') { ch.step = c.step; ch.reverse = !!c.reverse; ch.marks = {}; }
+    S.challenges.push(ch);
+    commit(c.kind === 'weekcap' ? `Старт! Лимит недели: ${money(ch.limit)} (обычно ${money(ch.base)}) 💪` : `Старт: ${c.title}. Удачи! 💪`);
   },
   'ch-restart': el => { const ch = S.challenges.find(c => c.id === el.dataset.id); if (ch) { ch.start = U.today(); delete S.dismissed['al:chf:' + ch.id]; delete S.inboxSeen['chf:' + ch.id]; commit('Начали заново 💪'); } },
   'ch-close': el => {
     const ch = S.challenges.find(c => c.id === el.dataset.id);
     if (!ch) return;
     ch.closed = Date.now(); ch.won = !!el.dataset.won;
+    if (ch.won) ch.xp = ch.kind === 'save52' ? 500 : ch.kind === 'envelopes' ? 400 : Math.min(300, Math.max(50, ch.days * 7));
     if (ch.won) logEvent({ icon: '🏆', title: `Челлендж выполнен: ${ch.title}`, text: '', route: 'challenges' });
     commit(ch.won ? '🏆 Победа записана!' : 'Челлендж убран');
+  },
+  'ch-mark': el => {
+    const ch = S.challenges.find(c => c.id === el.dataset.id);
+    if (!ch) return;
+    const st = F.challengeStatus(S, ch);
+    challengeDeposit(ch, 'w' + st.week, st.weekAmount);
+  },
+  'ch-draw': el => {
+    const ch = S.challenges.find(c => c.id === el.dataset.id);
+    if (!ch) return;
+    const left = []; for (let n = 1; n <= 100; n++) if (!ch.marks?.['e' + n]) left.push(n);
+    if (!left.length) return;
+    const n = left[Math.floor(Math.random() * left.length)], amount = n * (ch.step || 100);
+    sheet(`<div class="center"><div class="envelope">✉️<b>№${n}</b></div><p>Отложи сегодня <b>${money(amount)}</b> в копилку.</p></div>
+      <button class="btn primary block" data-m="ok">Отложил ${money(amount)}</button><p class="small muted center">Осталось конвертов: ${left.length - 1}</p>`, {
+      title: '100 конвертов', onMount(r, close) { $('[data-m=ok]', r).onclick = () => { close(); challengeDeposit(ch, 'e' + n, amount); }; },
+    });
+  },
+  'ch-save': el => {
+    const ch = S.challenges.find(c => c.id === el.dataset.id), v = +el.dataset.v, dep = F.depositAcc(S);
+    if (!dep) { toast('Добавь копилку, чтобы откладывать'); openAccForm(null, { kind: 'deposit', icon: '🐷', name: 'Kaspi Депозит' }); return; }
+    const from = (F.mainAccount(S) || {}).id || spendAcc();
+    S.transactions.push({ id: U.uid(), type: 'transfer', amount: F.toAccAmount(S, from, v), accountId: from, toAccountId: dep.id, date: U.today(), note: `Сэкономил: ${ch?.title || 'челлендж'}`, source: 'manual', created: Date.now() });
+    commit(`🐷 Отложено ${money(v)}. Переведи столько же в Kaspi на депозит`);
   },
   'fam-send': () => familySend(),
   'fam-import': () => familyImport(),
@@ -2976,6 +3308,8 @@ function processPushQueue() {
     added.push(tx);
   }
   if (!added.length) return;
+  F.routeImport(S, added);
+  for (const t of added) { for (const r of t._route || []) applyRoute(t, r); delete t._route; }
   for (const t of added) logEvent({ icon: t.type === 'income' ? '💰' : '📥', title: 'Записал из уведомления', text: `${t.type === 'income' ? '+' : t.type === 'transfer' ? '' : '−'}${money(t.amount)} · ${txTitle(t)}${t.type === 'transfer' ? '' : ' · ' + F.catName(S, t.categoryId)}`, route: 'tx', txId: t.id });
   save(); scheduleSync(); refresh();
   const one = added.length === 1 ? added[0] : null;
@@ -3131,6 +3465,7 @@ async function boot() {
   matchMedia('(prefers-color-scheme: dark)').addEventListener?.('change', applyTheme);
   navigator.storage?.persist?.().catch(() => { });
   document.addEventListener('click', onClick);
+  setupPullToRefresh();
   window.addEventListener('hashchange', () => { if (handleSpecialRoute()) return; closeAllSheets(); render(true); });
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) { saveNow().catch(() => { }); hiddenAt = Date.now(); if (ui.showSav) { ui.showSav = false; refresh(); } }
@@ -3142,6 +3477,12 @@ async function boot() {
   });
   window.addEventListener('pagehide', () => { saveNow().catch(() => { }); });
   const locking = S.settings.pinHash ? lock() : null; // экран PIN появляется до показа данных
+  if ((S.settings.cleanV || 0) < 2) {
+    for (const t of S.transactions) for (const k of ['merchant', 'note']) {
+      if (t[k] && /\d\s*(₸|тг|kzt)|доступно|остаток|баланс/i.test(t[k])) t[k] = K.cleanDetails(t[k]) || t[k];
+    }
+    S.settings.cleanV = 2; save();
+  }
   if (!handleSpecialRoute()) render(true);
   setupSW();
   updateRates();

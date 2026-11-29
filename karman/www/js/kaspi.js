@@ -168,20 +168,35 @@ export function markDuplicates(S, txs) {
 }
 
 // Текст уведомлений/SMS (можно вставить сразу несколько строк)
+const MONEY_RE = /([+\-−]?\s*\d[\d\s ]*(?:[.,]\d{1,2})?)\s*(?:₸|тг|kzt|тенге)\.?/gi;
+const BAL_RE = /(доступно|доступный|баланс|остаток|қолжетімді|қалдық|available|balance)[^\d+\-−]{0,12}$/i;
+// Название без сумм и хвоста «Доступно …» (в уведомлениях Kaspi бывает остаток карты без слова «Доступно»)
+export function cleanDetails(s) {
+  return String(s || '').split(/(Доступно|Доступный|Баланс|Остаток|Қолжетімді|Available|Balance)/i)[0]
+    .replace(MONEY_RE, ' ').replace(/\s+/g, ' ').replace(/^[\s.,:;—-]+|[\s.,:;—-]+$/g, '').replace(/^kaspi(\.kz)?\.?\s+/i, '').replace(/^(от|в|на)\s+/i, '').trim();
+}
+
+// Текст уведомлений/SMS (можно вставить сразу несколько строк)
 export function parsePushText(S, text) {
   const out = [];
   const lines = String(text).split(/\n+/).map(l => l.replace(/ /g, ' ').trim()).filter(Boolean);
   for (const line of lines) {
-    const m = line.match(/([+\-−]?\s*\d[\d\s]*(?:[.,]\d{1,2})?)\s*(?:₸|тг|kzt|тенге)/i);
+    // сумма операции — первая сумма, перед которой нет слов «Доступно/Остаток/Баланс» (иначе это остаток карты)
+    const all = [...line.matchAll(MONEY_RE)].filter(x => !BAL_RE.test(line.slice(Math.max(0, x.index - 25), x.index)));
+    const m = all.find(x => /^\s*[+\-−]/.test(x[1])) || all[0];
     if (!m) continue;
     const amount = Math.abs(U.parseAmount(m[1]));
     if (!(amount > 0)) continue;
-    const plus = /^\s*\+/.test(m[1]) || /(пополнени|получил|поступ|зачисл|перевел[аи]? вам|вам перевел|возврат|кэшбэк|зарплат|перевод[^.]{0,40}\sот\s)/i.test(line);
+    const plus = /^\s*\+/.test(m[1]) || (!/^\s*[\-−]/.test(m[1]) && /(пополнени|получил|поступ|зачисл|перевел[аи]? вам|вам перевел|возврат|кэшбэк|зарплат|перевод[^.]{0,40}\sот\s)/i.test(line));
     const opM = line.match(/(Покупк[аи]|Перевод[ы]?|Пополнени[ея]|Снятие|Платеж|Платёж|Оплата|Возврат)/i);
     const op = opM ? U.cap(opM[1].toLowerCase()) : (plus ? 'Пополнение' : 'Покупка');
-    let details = line.slice(m.index + m[0].length).replace(/^[\s.,:;—-]+/, '');
-    details = details.split(/(Доступно|Баланс|Остаток|Доступный)/i)[0].replace(/[.\s]+$/, '').replace(/^(от|в|на)\s+/i, '').trim();
-    if (!details) details = line.slice(0, m.index).replace(opM?.[0] || '', '').replace(/[:\s.,—-]+$/, '').trim();
+    let details = cleanDetails(line.slice(m.index + m[0].length));
+    if (!details) {
+      // текст до суммы: «Перевод на карту …» оставляем целиком, иначе убираем слово операции
+      const pre = cleanDetails(line.slice(0, m.index));
+      const rest = pre.replace(opM?.[0] || '', '').trim();
+      details = /^(на|в|по|с)\s/i.test(rest) || !rest ? pre : cleanDetails(rest);
+    }
     const dm = line.match(/(\d{2}\.\d{2}\.\d{2,4})/);
     out.push(mapRow(S, { date: dm ? toYmd(dm[1]) : U.today(), sign: plus ? 1 : -1, amount, op, details }));
   }
